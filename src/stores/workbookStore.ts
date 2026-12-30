@@ -1,6 +1,6 @@
 import { createStore } from "zustand/vanilla";
 import type { StoreApi } from "zustand/vanilla";
-import {
+import type {
   WorkbookState,
   CreateWorkbookConfig,
   ImportedData,
@@ -12,19 +12,25 @@ import {
   SheetConfig,
 } from "../types";
 import {
-  generateAutoMappingAsync as computeAutoMappingAsync,
+  generateAutoMappingAsync,
   processRowBatch,
   applyUniquenessChecks,
   mappingStateToFieldMappings,
   fieldMappingsToMappingState,
   defaultTransforms,
-  validateFieldWithRegistry,
-  detectAllCapsField,
+  validateRow,
+  hasBlockingError,
+  coerceEditedValue,
+  sourceRowIndex,
+  withInferredDateOrders,
 } from "../utils/dataProcessing";
+import type { ProcessingContext } from "../utils/dataProcessing";
 import { PROCESSING } from "../constants";
 
 interface WorkbookActions {
   setConfig: (config: CreateWorkbookConfig) => void;
+  /** Swaps the functions without touching the data or the mapping. */
+  setRegistries: (config: CreateWorkbookConfig) => void;
 
   setImportedData: (data: ImportedData) => void;
   clearImportedData: () => void;
@@ -33,11 +39,11 @@ interface WorkbookActions {
   setMappingBatch: (mapping: MappingState) => void;
   updateMapping: (sourceColumn: string, targetField: string | null) => void;
   setFieldMappings: (fieldMappings: FieldMapping[]) => void;
-  setValueMappings: (valueMappings: Record<string, Record<string, string>>) => void;
   bulkApplyValueMappings: (perFieldMappings: Record<string, Record<string, string>>) => void;
 
-  processDataChunked: () => Promise<void>;
-  processOnContinue: () => Promise<void>;
+  /** Resolves to false when the run was cancelled or there was nothing to do. */
+  processDataChunked: () => Promise<boolean>;
+  processOnContinue: () => Promise<boolean>;
   cancelProcessing: () => void;
   setProcessedRows: (rows: DataRow[]) => void;
   updateRowData: (rowId: string, fieldKey: string, value: unknown) => void;
@@ -76,7 +82,81 @@ function getCurrentSheetConfig(state: WorkbookState): SheetConfig | undefined {
 }
 
 function extractValidationErrors(rows: DataRow[]): ValidationError[] {
-  return rows.flatMap((r) => r.errors || []);
+  const out: ValidationError[] = [];
+  for (const r of rows) for (const e of r.errors) out.push(e);
+  return out;
+}
+
+function processingContext(state: WorkbookState): ProcessingContext {
+  const p = state.config.processing;
+  return {
+    dateOutputFormat: p?.dateOutputFormat,
+    dateInputOrder: p?.dateInputOrder,
+    valueMappings: state.valueMappings,
+  };
+}
+
+function mappedKeysOf(state: WorkbookState): Set<string> {
+  const mappings =
+    state.pipelineMappings?.fieldMappings ?? mappingStateToFieldMappings(state.mappingState);
+  return new Set(mappings.map((m) => m.target).filter(Boolean));
+}
+
+/** Validates a row again after its data changed, keeping its identity. */
+function revalidate(row: DataRow, data: Record<string, unknown>, fields: FieldConfig[], state: WorkbookState): DataRow {
+  const errors = validateRow(
+    data,
+    fields,
+    sourceRowIndex(row, 0),
+    mappedKeysOf(state),
+    state.validationRegistry,
+    processingContext(state)
+  );
+  return { ...row, data, errors, isValid: !hasBlockingError(errors) };
+}
+
+/** Keeps the transform of a column whose target did not change. */
+function buildFieldMappings(
+  mapping: MappingState,
+  fields: FieldConfig[],
+  existing: FieldMapping[] = []
+): FieldMapping[] {
+  return mappingStateToFieldMappings(mapping).map((m) => {
+    const same = existing.find((e) => e.source === m.source && e.target === m.target);
+    if (same) return same;
+    const transform = fields.find((f) => f.key === m.target)?.defaultTransform;
+    return transform ? { ...m, transform } : m;
+  });
+}
+
+function warnAboutConfig(config: CreateWorkbookConfig): void {
+  if (typeof process !== "undefined" && process.env?.NODE_ENV === "production") return;
+  const warn = (msg: string) => console.warn(`[Filefeed] ${msg}`);
+  const sheet = config.sheets[0];
+  if (!sheet) {
+    warn("config.sheets is empty. The importer needs one sheet.");
+    return;
+  }
+  if (config.sheets.length > 1) {
+    warn(`Only the first sheet ("${sheet.name}") is used. Render one importer per sheet.`);
+  }
+  const transforms = { ...defaultTransforms, ...config.transformRegistry };
+  const seen = new Set<string>();
+  for (const f of sheet.fields) {
+    if (seen.has(f.key)) warn(`Field key "${f.key}" is used more than once.`);
+    seen.add(f.key);
+    if (f.defaultTransform && !transforms[f.defaultTransform]) {
+      warn(`Field "${f.key}" uses the transform "${f.defaultTransform}", which is not registered.`);
+    }
+    if (f.type === "enum" && !f.enum?.length) {
+      warn(`Field "${f.key}" has type "enum" but no enum values, so any value is accepted.`);
+    }
+    for (const v of f.validations ?? []) {
+      if (v.type === "custom" && !(v.name && config.validationRegistry?.[v.name])) {
+        warn(`Field "${f.key}" uses the custom validation "${v.name}", which is not in validationRegistry.`);
+      }
+    }
+  }
 }
 
 /**
@@ -92,13 +172,13 @@ function refreshUniqueness(rows: DataRow[], fields: FieldConfig[]): DataRow[] {
 
   const cleaned = rows.map((row) => {
     const kept = row.errors.filter(
-      (e) => !uniqueKeys.has(e.field) || !e.message.includes("must be unique")
+      (e) => !(e.code === "unique" && uniqueKeys.has(e.field))
     );
     if (kept.length === row.errors.length) return row;
     return {
       ...row,
       errors: kept,
-      isValid: kept.filter((e) => e.severity === "error").length === 0,
+      isValid: !hasBlockingError(kept),
     };
   });
 
@@ -112,20 +192,19 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
     ...initialState,
 
     setConfig: (config) => {
-      if (config.sheets.length === 0) {
-        if (typeof process !== "undefined" && process.env?.NODE_ENV !== "production") {
-          console.warn("[Filefeed] config.sheets is empty — the SDK requires at least one sheet to function.");
-        }
-      }
+      warnAboutConfig(config);
       const first = config.sheets[0];
       set({
         config,
-        transformRegistry: config.transformRegistry || defaultTransforms,
+        ...(first && { currentSheet: first.slug, pipelineMappings: first.pipelineMappings }),
+      });
+      get().setRegistries(config);
+    },
+
+    setRegistries: (config) => {
+      set({
+        transformRegistry: { ...defaultTransforms, ...config.transformRegistry },
         validationRegistry: config.validationRegistry,
-        ...(first && {
-          currentSheet: first.slug,
-          pipelineMappings: first.pipelineMappings,
-        }),
       });
     },
 
@@ -145,7 +224,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
         return;
       }
 
-      let pm = sheetConfig.pipelineMappings;
+      const pm = sheetConfig.pipelineMappings;
 
       if (pm) {
         const filtered = (pm.fieldMappings || []).filter(
@@ -158,38 +237,40 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
           seenTargets.add(m.target);
           return true;
         });
-        pm = { ...pm, fieldMappings: deduped };
-        set({
-          importedData: data,
-          mappingState: fieldMappingsToMappingState(deduped),
-          pipelineMappings: pm,
-          processedData: [],
-          validationErrors: [],
-          isLoading: false,
-        });
-        return;
+        // A saved mapping that matches nothing in this file is of no use.
+        if (deduped.length > 0) {
+          set({
+            importedData: data,
+            mappingState: fieldMappingsToMappingState(deduped),
+            pipelineMappings: { ...pm, fieldMappings: deduped },
+            valueMappings: {},
+            processedData: [],
+            validationErrors: [],
+            isLoading: false,
+          });
+          return;
+        }
       }
 
-      set({ importedData: data, isLoading: true });
+      set({
+        importedData: data,
+        mappingState: {},
+        pipelineMappings: undefined,
+        valueMappings: {},
+        processedData: [],
+        validationErrors: [],
+        isLoading: true,
+      });
 
-      computeAutoMappingAsync(
+      generateAutoMappingAsync(
         data.headers,
         sheetConfig.fields,
         sheetConfig.mappingConfidenceThreshold
       ).then((autoMapping) => {
         if (get().importedData !== data) return;
-        const fm = mappingStateToFieldMappings(autoMapping).map((m) => {
-          const f = sheetConfig.fields.find((x) => x.key === m.target);
-          let transform = f?.defaultTransform;
-          if (!transform && f && (f.type === "string" || f.type === "enum")) {
-            const samples = data.rows.slice(0, 50).map((r) => r[m.source]);
-            if (detectAllCapsField(samples)) transform = "capitalize";
-          }
-          return transform ? { ...m, transform } : m;
-        });
         set({
           mappingState: autoMapping,
-          pipelineMappings: { fieldMappings: fm },
+          pipelineMappings: { fieldMappings: buildFieldMappings(autoMapping, sheetConfig.fields) },
           processedData: [],
           validationErrors: [],
           isLoading: false,
@@ -199,9 +280,9 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
 
     processDataChunked: async () => {
       const state = get();
-      if (!state.importedData) return;
+      if (!state.importedData) return false;
       const sheetConfig = getCurrentSheetConfig(state);
-      if (!sheetConfig) return;
+      if (!sheetConfig) return false;
 
       const rows = state.importedData.rows || [];
       const fields = sheetConfig.fields;
@@ -213,6 +294,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
 
       set({ isLoading: true, processingProgress: 0 });
 
+      const context = withInferredDateOrders(processingContext(state), rows, fields, pipeline);
       const BATCH =
         state.config?.processing?.chunkSize && state.config.processing.chunkSize > 0
           ? state.config.processing.chunkSize
@@ -224,7 +306,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       const DATA_UPDATE_MS = 500;
 
       for (let start = 0; start < rows.length; start += BATCH) {
-        if (runId !== processingRunId) return;
+        if (runId !== processingRunId) return false;
 
         const end = Math.min(rows.length, start + BATCH);
         const batchRows = rows.slice(start, end);
@@ -238,11 +320,11 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
           registry,
           vRegistry,
           fileType,
-          { dateOutputFormat: state.config?.processing?.dateOutputFormat }
+          context
         );
         for (let i = 0; i < batchResult.length; i++) processed.push(batchResult[i]);
 
-        if (runId !== processingRunId) return;
+        if (runId !== processingRunId) return false;
 
         const now = Date.now();
         const isLast = end >= rows.length;
@@ -262,26 +344,25 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
         await new Promise((r) => setTimeout(r, 0));
       }
 
-      if (runId !== processingRunId) return;
+      if (runId !== processingRunId) return false;
 
       const final = applyUniquenessChecks(processed, fields);
-
-      if (runId !== processingRunId) return;
       set({
         processedData: final,
         validationErrors: extractValidationErrors(final),
         isLoading: false,
         processingProgress: 1,
       });
+      return true;
     },
 
     processOnContinue: async () => {
       const state = get();
-      if (!state.importedData) return;
+      if (!state.importedData) return false;
       const previousData = state.processedData;
       const previousErrors = state.validationErrors;
       try {
-        await get().processDataChunked();
+        return await get().processDataChunked();
       } catch (err) {
         set({
           isLoading: false,
@@ -299,9 +380,11 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
     },
 
     clearImportedData: () => {
+      processingRunId++;
       set({
         importedData: null,
         aiMappingPending: false,
+        isLoading: false,
         mappingState: {},
         processedData: [],
         validationErrors: [],
@@ -323,10 +406,11 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
     setMappingBatch: (mapping) => {
       const state = get();
       const sheetConfig = getCurrentSheetConfig(state);
-      const fm = mappingStateToFieldMappings(mapping).map((m) => {
-        const f = sheetConfig?.fields.find((x) => x.key === m.target);
-        return f?.defaultTransform ? { ...m, transform: f.defaultTransform } : m;
-      });
+      const fm = buildFieldMappings(
+        mapping,
+        sheetConfig?.fields ?? [],
+        state.pipelineMappings?.fieldMappings
+      );
       processingRunId++;
       set({
         mappingState: mapping,
@@ -351,12 +435,9 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       let next: FieldMapping[] = existing.filter((m) => m.source !== sourceColumn);
       if (targetField) {
         next = next.filter((m) => m.target !== targetField);
-        let transform = existing.find((m) => m.source === sourceColumn)?.transform;
-        if (!transform && sheetConfig) {
-          const f = sheetConfig.fields.find((x) => x.key === targetField);
-          transform = f?.defaultTransform;
-        }
-        next.push({ source: sourceColumn, target: targetField, transform });
+        const same = existing.find((m) => m.source === sourceColumn && m.target === targetField);
+        const transform = sheetConfig?.fields.find((x) => x.key === targetField)?.defaultTransform;
+        next.push(same ?? { source: sourceColumn, target: targetField, ...(transform && { transform }) });
       }
 
       processingRunId++;
@@ -395,32 +476,6 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       });
     },
 
-    setValueMappings: (valueMappings) => {
-      const state = get();
-      const existing = state.pipelineMappings?.fieldMappings || [];
-      const stamped = existing.map((m) => {
-        const vm = valueMappings[m.target];
-        if (!vm || Object.keys(vm).length === 0) {
-          if (m.valueMappings) {
-            const { valueMappings: _omit, ...rest } = m;
-            return rest as FieldMapping;
-          }
-          return m;
-        }
-        return { ...m, valueMappings: { ...vm } };
-      });
-      processingRunId++;
-      set({
-        valueMappings: { ...valueMappings },
-        pipelineMappings: {
-          ...(state.pipelineMappings || {}),
-          fieldMappings: stamped,
-        },
-        processedData: [],
-        validationErrors: [],
-      });
-    },
-
     bulkApplyValueMappings: (perFieldMappings) => {
       const state = get();
       const sheetConfig = getCurrentSheetConfig(state);
@@ -440,7 +495,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       }
       if (Object.keys(lowerLookup).length === 0) return;
 
-      const updated = state.processedData.map((row, idx) => {
+      const updated = state.processedData.map((row) => {
         const newData = { ...row.data };
         let changed = false;
         for (const fieldKey of Object.keys(lowerLookup)) {
@@ -454,37 +509,10 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
           }
         }
         if (!changed) return row;
-        const errors: ValidationError[] = [];
-        for (const field of fields) {
-          if (!(field.key in newData)) {
-            if (field.required) {
-              errors.push({
-                row: idx,
-                field: field.key,
-                message: `${field.label} is required but not mapped`,
-                severity: "error",
-              });
-            }
-            continue;
-          }
-          const fieldErrors = validateFieldWithRegistry(
-            newData[field.key],
-            field,
-            idx,
-            newData,
-            state.validationRegistry
-          );
-          for (let i = 0; i < fieldErrors.length; i++) errors.push(fieldErrors[i]);
-        }
-        return {
-          ...row,
-          data: newData,
-          errors,
-          isValid: errors.filter((e) => e.severity === "error").length === 0,
-        };
+        return revalidate(row, newData, fields, state);
       });
 
-      // Merge into existing valueMappings so future re-imports keep these fixes
+      // Remembered, so going back to the mapping step does not undo the fixes.
       const mergedValueMappings: Record<string, Record<string, string>> = {
         ...(state.valueMappings || {}),
       };
@@ -495,7 +523,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
         };
       }
 
-      const final = applyUniquenessChecks(updated, fields);
+      const final = refreshUniqueness(updated, fields);
       set({
         processedData: final,
         validationErrors: extractValidationErrors(final),
@@ -512,39 +540,11 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       if (idx === -1) return;
 
       const row = state.processedData[idx];
-      const newData = { ...row.data, [fieldKey]: value };
-
-      // Re-validate ALL fields on this row so cross-field validators
-      // that depend on the changed value are re-evaluated.
-      const errors: ValidationError[] = [];
-      for (const field of sheetConfig.fields) {
-        if (!(field.key in newData)) {
-          if (field.required) {
-            errors.push({
-              row: idx,
-              field: field.key,
-              message: `${field.label} is required but not mapped`,
-              severity: "error",
-            });
-          }
-          continue;
-        }
-        const fieldErrors = validateFieldWithRegistry(
-          newData[field.key],
-          field,
-          idx,
-          newData,
-          state.validationRegistry
-        );
-        for (let i = 0; i < fieldErrors.length; i++) errors.push(fieldErrors[i]);
-      }
-
-      const updatedRow: DataRow = {
-        ...row,
-        data: newData,
-        errors,
-        isValid: errors.filter((e) => e.severity === "error").length === 0,
-      };
+      const field = sheetConfig.fields.find((f) => f.key === fieldKey);
+      if (!field) return;
+      const coerced = coerceEditedValue(value, field, processingContext(state));
+      if (Object.is(coerced, row.data[fieldKey])) return;
+      const updatedRow = revalidate(row, { ...row.data, [fieldKey]: coerced }, sheetConfig.fields, state);
 
       const updatedData = state.processedData.slice();
       updatedData[idx] = updatedRow;

@@ -38,10 +38,11 @@ describe("transformValue", () => {
     expect(transformValue("false", "boolean")).toBe(false);
   });
 
-  it("passes through null/undefined/empty", () => {
+  it("returns null for every kind of blank", () => {
     expect(transformValue(null, "string")).toBeNull();
-    expect(transformValue(undefined, "number")).toBeUndefined();
-    expect(transformValue("", "boolean")).toBe("");
+    expect(transformValue(undefined, "number")).toBeNull();
+    expect(transformValue("", "boolean")).toBeNull();
+    expect(transformValue("  ", "string")).toBeNull();
   });
 
   it("converts valid date strings to ISO", () => {

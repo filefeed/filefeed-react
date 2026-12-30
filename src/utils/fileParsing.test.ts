@@ -1,0 +1,220 @@
+import { describe, it, expect } from "vitest";
+import * as XLSX from "xlsx";
+import { detectDelimiter, detectMetadataRow, gridToImportedData, parseCSV, parseExcel } from "./fileParsing";
+
+const file = (content: BlobPart, name = "data.csv") => new File([content], name);
+const csv = (content: BlobPart, maxRows?: number, options?: Parameters<typeof parseCSV>[2]) =>
+  parseCSV(file(content), maxRows, options);
+
+function xlsx(aoa: unknown[][], edit?: (ws: XLSX.WorkSheet, wb: XLSX.WorkBook) => void, bookType: XLSX.BookType = "xlsx") {
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Data");
+  edit?.(ws, wb);
+  return file(XLSX.write(wb, { type: "array", bookType }), `data.${bookType}`);
+}
+
+/** One byte per character, as a Windows-1252 or Windows-1250 program writes it. */
+const bytes = (s: string, extra: Record<string, number> = {}) =>
+  Uint8Array.from([...s].map((c) => extra[c] ?? c.charCodeAt(0)));
+
+describe("parseCSV", () => {
+  it("reads headers and rows, trimming both", async () => {
+    const r = await csv(" Name , Email\n Ann , ann@x.com \nBob,bob@x.com\n");
+    expect(r).toMatchObject({ headers: ["Name", "Email"], fileType: "csv", fileName: "data.csv" });
+    expect(r.rows).toEqual([{ Name: "Ann", Email: "ann@x.com" }, { Name: "Bob", Email: "bob@x.com" }]);
+  });
+
+  it.each([[";"], ["\t"], ["|"]])("detects %j as the delimiter", async (d) => {
+    const r = await csv([["a", "b"], ["1", "2"], ["3", "4"]].map((x) => x.join(d)).join("\n"));
+    expect(r.rows).toEqual([{ a: "1", b: "2" }, { a: "3", b: "4" }]);
+  });
+
+  it.each([
+    ["two columns and one row", "a;b\n1;2\n\n"],
+    ["decimal commas", "a;b\n1,5;2,5\n3,5;4,5\n"],
+    ["a title above the header", "Report\na;b\n1;2\n"],
+    ["commas inside text", "a;b\nx, y, z;2\nq, w, e;2\n"],
+  ])("detects a semicolon with %s", async (_, text) => {
+    expect(detectDelimiter(text)).toBe(";");
+  });
+
+  it("keeps quoted commas, quotes and line breaks", async () => {
+    const r = await csv('a,b\r\n"x, y","say ""hi""\nthere"\r\n');
+    expect(r.rows).toEqual([{ a: "x, y", b: 'say "hi"\nthere' }]);
+  });
+
+  it("reads one column", async () => {
+    expect((await csv("Email\na@x.com\nb@x.com")).rows).toHaveLength(2);
+  });
+
+  it("strips a byte order mark", async () => {
+    expect((await csv("\ufeffName\nAnn")).headers).toEqual(["Name"]);
+  });
+
+  it("reads UTF-8 with few accents, which statistical detection gets wrong", async () => {
+    const r = await csv("Name,City\n" + "Ann,Oslo\n".repeat(200) + "José,Čačak\n");
+    expect(r.rows[r.rows.length - 1]).toEqual({ Name: "José", City: "Čačak" });
+  });
+
+  it("reads UTF-8 whose first accent comes late in a large file", async () => {
+    const r = await csv("Name,City\n" + "Ann Example,Springfield\n".repeat(60000) + "Zoë,Köln\n");
+    expect(r.rows).toHaveLength(60001);
+    expect(r.rows[r.rows.length - 1]).toEqual({ Name: "Zoë", City: "Köln" });
+  });
+
+  it("reads Windows-1252", async () => {
+    const r = await csv(bytes("Name,City\nJosé,Málaga\nRené,Zürich\nFrançois,Orléans\n"));
+    expect(r.rows.map((x) => x.Name)).toEqual(["José", "René", "François"]);
+  });
+
+  it.each([
+    ["Cyrillic", "Имя,Город\nИван Петров,Москва\nАнна Иванова,Казань\n", (c: number) => (c >= 0x410 && c <= 0x44f ? c - 0x350 : c)],
+    ["Greek", "Όνομα,Πόλη\nΓιώργος,Αθήνα\nΜαρία,Πάτρα\n", (c: number) => (c === 0x38c ? 0xbc : c >= 0x388 && c <= 0x3ce ? c - 0x2d0 : c)],
+  ])("reads older %s files", async (_, text, toByte) => {
+    const r = await csv(Uint8Array.from([...text].map((c) => toByte(c.charCodeAt(0)))));
+    expect(r.rows).toHaveLength(2);
+    expect([r.headers.join(), ...r.rows.map((x) => Object.values(x).join())].join("\n") + "\n").toBe(text);
+  });
+
+  // How Windows programs in Central Europe write these letters.
+  const cp1250 = {
+    š: 0x9a, Š: 0x8a, ž: 0x9e, Ž: 0x8e, č: 0xe8, Č: 0xc8, ć: 0xe6, đ: 0xf0, Đ: 0xd0, ł: 0xb3, ą: 0xb9, ż: 0xbf,
+    ś: 0x9c, ę: 0xea, ń: 0xf1, ř: 0xf8, ě: 0xec, ů: 0xf9, ő: 0xf5, ű: 0xfb,
+  };
+  it.each([
+    ["Serbian", ["Živković", "Đorđević", "Čačak", "Petrović"]],
+    ["one Serbian name", ["Nikolić"]],
+    ["Polish", ["Michał", "Wałęsa", "Jabłoński", "Józef"]],
+    ["Czech", ["Dvořák", "Němec", "Žižka", "Růžička"]],
+    ["Hungarian", ["Kővári", "Szűcs", "Erdős", "Németh"]],
+  ])("reads Windows-1250: %s", async (_, names) => {
+    const r = await csv(bytes(`Name,Id\n${names.map((n) => `${n},1`).join("\n")}\n`, cp1250));
+    expect(r.rows.map((x) => x.Name)).toEqual(names);
+  });
+
+  it.each([
+    ["French", ["Hélène", "François", "Noël", "pièce", "poète", "août"]],
+    ["Danish", ["Søren", "Kjærgaard", "Åse", "træ", "knæ"]],
+    ["Spanish", ["Muñoz", "¿Qué?", "Peña"]],
+    ["Portuguese", ["João", "ações", "põe", "Conceição"]],
+    ["Italian", ["caffè", "così", "città", "più"]],
+    ["German", ["Müller", "Größe", "Jörg", "5 m³"]],
+  ])("does not mistake Windows-1252 for it: %s", async (_, words) => {
+    const r = await csv(bytes(`Name,Id\n${words.map((n) => `${n},1`).join("\n")}\n`));
+    expect(r.rows.map((x) => x.Name)).toEqual(words);
+  });
+
+  it.each([["utf-16le", false], ["utf-16be", true]])("reads %s with a mark, as Excel exports it", async (_, big) => {
+    const s = "\ufeffName\tCity\nJosé\tNiš\n";
+    const buf = new DataView(new ArrayBuffer(s.length * 2));
+    [...s].forEach((c, i) => buf.setUint16(i * 2, c.charCodeAt(0), !big));
+    expect((await csv(buf.buffer as ArrayBuffer)).rows).toEqual([{ Name: "José", City: "Niš" }]);
+  });
+
+  it("drops blank rows, including ones made only of commas", async () => {
+    expect((await csv("\n\na,b\n1,2\n,\n  , \n\n3,4\n,,\n")).rows).toEqual([{ a: "1", b: "2" }, { a: "3", b: "4" }]);
+  });
+
+  it("renames repeated headers without clashing with real ones", async () => {
+    const r = await csv("Name,Name,Name_2\n1,2,3");
+    expect(r.headers).toEqual(["Name", "Name_2", "Name_2_2"]);
+    expect(Object.values(r.rows[0])).toEqual(["1", "2", "3"]);
+  });
+
+  it("keeps data in columns without a header and ignores empty ones", async () => {
+    const r = await csv("a,,b,\n1,x,2,\n3,,4,,extra");
+    expect(r.headers).toEqual(["a", "Column 2", "b", "Column 5"]);
+    expect(r.rows[1]).toEqual({ a: "3", "Column 2": "", b: "4", "Column 5": "extra" });
+  });
+
+  it("fills short rows with blanks", async () => {
+    expect((await csv("a,b,c\n1\n1,2,3")).rows[0]).toEqual({ a: "1", b: "", c: "" });
+  });
+
+  it("counts skipRows from the first row of the file", async () => {
+    const r = await csv("Report 2024,\na,b\nhelp text,x\n1,2\n", undefined, { skipRows: [1, 3] });
+    expect(r).toMatchObject({ headers: ["a", "b"], rows: [{ a: "1", b: "2" }] });
+  });
+
+  it("explains empty files, header-only files, too many rows and broken quotes", async () => {
+    await expect(csv("")).rejects.toThrow("The file is empty.");
+    await expect(csv("\n , \n")).rejects.toThrow("The file is empty.");
+    await expect(csv("a,b\n")).rejects.toThrow("no rows of data");
+    await expect(csv("a\n1\n2\n3", 2)).rejects.toThrow("The file has 3 rows. The limit is 2.");
+    await expect(csv('a,b\n1,2\n"open,3\n4,5')).rejects.toThrow("quote near row");
+    await expect(csv("a\n1\n2", 2)).resolves.toBeTruthy();
+  });
+});
+
+describe("parseExcel", () => {
+  it.each(["xlsx", "xls"] as const)("reads .%s", async (type) => {
+    const r = await parseExcel(xlsx([["Name", "Age"], ["Ann", 30], ["José", 41.5]], undefined, type));
+    expect(r).toMatchObject({ headers: ["Name", "Age"], fileType: "excel" });
+    expect(r.rows).toEqual([{ Name: "Ann", Age: 30 }, { Name: "José", Age: 41.5 }]);
+  });
+
+  it("turns date cells into dates, whatever field they are mapped to", async () => {
+    const r = await parseExcel(
+      xlsx([["Start", "At"], [45306, 45306.5]], (ws) => {
+        ws.A2.z = "dd/mm/yyyy";
+        ws.B2.z = "yyyy-mm-dd hh:mm";
+      })
+    );
+    expect(r.rows).toEqual([{ Start: "2024-01-15", At: "2024-01-15 12:00:00" }]);
+  });
+
+  it("respects the 1904 date system of older Mac files", async () => {
+    const r = await parseExcel(
+      xlsx([["Start"], [43844]], (ws, wb) => {
+        ws.A2.z = "yyyy-mm-dd";
+        wb.Workbook = { WBProps: { date1904: true } };
+      })
+    );
+    expect(r.rows).toEqual([{ Start: "2024-01-15" }]);
+  });
+
+  it("keeps leading zeros that come from the cell format", async () => {
+    const r = await parseExcel(xlsx([["ID"], [42]], (ws) => { ws.A2.z = "00000"; }));
+    expect(r.rows).toEqual([{ ID: "00042" }]);
+  });
+
+  it("drops blank rows and handles gaps in the header", async () => {
+    const r = await parseExcel(xlsx([[], ["A", null, "C"], ["1", null, "3"], [], ["4", "x", "6"], [null, null]]));
+    expect(r.headers).toEqual(["A", "Column 2", "C"]);
+    expect(r.rows).toEqual([{ A: "1", "Column 2": "", C: "3" }, { A: "4", "Column 2": "x", C: "6" }]);
+  });
+
+  it("uses the first visible sheet that has content", async () => {
+    const f = xlsx([["hidden"], ["1"]], (_, wb) => {
+      XLSX.utils.book_append_sheet(wb, {}, "Empty");
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Name"], ["Ann"]]), "People");
+      wb.Workbook = { Sheets: [{ Hidden: 1 }, { Hidden: 0 }, { Hidden: 0 }] };
+    });
+    expect((await parseExcel(f)).headers).toEqual(["Name"]);
+  });
+
+  it("explains empty and damaged files", async () => {
+    await expect(parseExcel(xlsx([]))).rejects.toThrow("The file is empty.");
+    const zip = new Uint8Array([0x50, 0x4b, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8]);
+    await expect(parseExcel(file(zip, "x.xlsx"))).rejects.toThrow("could not be read");
+  });
+});
+
+describe("detectMetadataRow", () => {
+  const rows = [{ a: "1", b: "2" }, { a: "3", b: "4" }];
+  it("finds an instruction row", () => {
+    expect(detectMetadataRow([...rows, { a: "Accepted values: Yes or No", b: "required" }], ["a", "b"])).toMatchObject({ rowIndex: 2 });
+  });
+  it("leaves long but ordinary data alone", () => {
+    const last = { a: "christopher.longname@company.com", b: "1234 Massachusetts Avenue, Springfield" };
+    expect(detectMetadataRow([...rows, last], ["a", "b"])).toBeNull();
+  });
+  it("only removes the row when asked to", () => {
+    const grid = [["a", "b"], ["1", "2"], ["3", "4"], ["Accepted values: Yes or No", "required"]];
+    expect(gridToImportedData(grid, { name: "f", type: "csv" }).rows).toHaveLength(3);
+    const r = gridToImportedData(grid, { name: "f", type: "csv" }, undefined, { autoDetectMetadataRow: true });
+    expect(r.rows).toHaveLength(2);
+    expect(r.metadataRow?.hints.a).toContain("Accepted");
+  });
+});

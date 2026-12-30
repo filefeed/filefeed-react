@@ -1,58 +1,97 @@
 # @filefeed/react
 
-A powerful React SDK for importing, mapping, validating, and transforming structured data from CSV and Excel files.
+A CSV and Excel importer for React. Your users upload a file, match its columns to your fields, fix what is wrong in a grid, and you receive clean, typed rows.
 
-## Features
+- **Reads real files.** `.csv`, `.tsv`, `.txt`, `.xlsx` and `.xls`, with the delimiter and text encoding detected for you.
+- **Maps columns.** Headers are matched to your fields automatically. The user can change any of them.
+- **Validates every row.** Types, required, unique, ranges, patterns, allowed values and your own rules.
+- **Lets users fix errors.** Rows are edited in place. Nothing that fails validation reaches you unless you allow it.
+- **Stays out of your way.** Runs in the browser, needs no account or API key, and its styles cannot leak into your page.
 
-- **File Parsing** — CSV (with encoding detection) and Excel (.xlsx/.xls) support
-- **Column Mapping** — Auto-mapping with Levenshtein similarity + manual drag/drop
-- **Validation** — Required, type, regex, min/max, custom, and uniqueness rules
-- **Transforms** — Built-in transforms (trim, lowercase, etc.) + custom registry
-- **Chunked Processing** — Non-blocking processing for large datasets
-- **Manual Entry** — Spreadsheet-style manual data input
-- **Event System** — Callbacks for every step of the workflow
+[Documentation](https://docs.filefeed.io/embedded-importers/react-sdk) · [Changelog](https://github.com/filefeed/filefeed-react/blob/main/CHANGELOG.md)
 
-## Installation
+## Install
 
 ```bash
 npm install @filefeed/react
 ```
 
-Requires React 18+ and `@mantine/core` 7+.
+Works with React 18 and 19. If you use TypeScript, version 5.0 or later. There is no stylesheet to import and no provider to add.
 
-## Quick Start
-
-### Basic Usage — `FilefeedWorkbook`
+## In a modal
 
 ```tsx
-import FilefeedWorkbook from "@filefeed/react";
-import type { CreateWorkbookConfig, DataRow } from "@filefeed/react";
+import { FilefeedSheet, useFilefeed } from "@filefeed/react";
+
+const contacts = {
+  name: "Import contacts",
+  slug: "contacts",
+  fields: [
+    { key: "name", label: "Full name", type: "string", required: true },
+    { key: "email", label: "Email", type: "email", required: true, unique: true },
+    { key: "signedUp", label: "Signed up", type: "date" },
+    { key: "seats", label: "Seats", type: "number", validations: [{ type: "min", value: 1 }] },
+    { key: "plan", label: "Plan", type: "enum", enum: ["Free", "Pro"] },
+  ],
+} as const;
+
+export function ImportContacts() {
+  const { openPortal } = useFilefeed();
+  return (
+    <>
+      <button onClick={openPortal}>Import contacts</button>
+      <FilefeedSheet
+        config={contacts}
+        onSubmit={async ({ rows }) => {
+          // rows: { name: string; email: string; signedUp: string | null; seats: number | null; plan: string | null }[]
+          const res = await fetch("/api/contacts/import", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(rows),
+          });
+          if (!res.ok) throw new Error("The contacts could not be saved. Please try again.");
+        }}
+      />
+    </>
+  );
+}
+```
+
+`onSubmit` may return a promise. The importer waits for it, closes when it resolves, and if it rejects shows the message of your error and keeps the user's data.
+
+If a page has more than one `FilefeedSheet`, wrap each one and its button in its own `<FilefeedProvider>`.
+
+## Inside a page
+
+```tsx
+import { FilefeedWorkbook } from "@filefeed/react";
+import type { CreateWorkbookConfig } from "@filefeed/react";
 
 const config: CreateWorkbookConfig = {
-  name: "Contacts Import",
+  name: "Contacts",
   sheets: [
     {
       name: "Contacts",
       slug: "contacts",
       fields: [
-        { key: "name", label: "Full Name", type: "string", required: true },
+        { key: "name", label: "Full name", type: "string", required: true },
         { key: "email", label: "Email", type: "email", required: true, unique: true },
-        { key: "age", label: "Age", type: "number", validations: [{ type: "min", value: 0, message: "Age must be positive" }] },
       ],
     },
   ],
 };
 
-function App() {
+export function ContactsPage() {
   return (
     <FilefeedWorkbook
       config={config}
       events={{
-        onWorkbookComplete: (rows: DataRow[]) => {
-          console.log("Imported rows:", rows);
-        },
-        onError: (error) => {
-          console.error(`[${error.type}] ${error.message}`);
+        onWorkbookComplete: async (rows) => {
+          await fetch("/api/contacts/import", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(rows.map((row) => row.data)),
+          });
         },
       }}
     />
@@ -60,142 +99,53 @@ function App() {
 }
 ```
 
-### Modal Usage — `FilefeedSheet` + `FilefeedProvider`
+## What you receive
 
-```tsx
-import { FilefeedProvider, FilefeedSheet, useFilefeed } from "@filefeed/react";
+Every row has every field of your config.
 
-function ImportButton() {
-  const { openPortal } = useFilefeed();
-  return <button onClick={openPortal}>Import Data</button>;
-}
+| Field type | Accepts | You get |
+| --- | --- | --- |
+| `string` | Any text | `string`, trimmed |
+| `number` | `1,234.50`, `1.234,50`, `$1,200`, `(50)` | `number` |
+| `boolean` | true/false, yes/no, y/n, 1/0 | `boolean` |
+| `date` | ISO, `15/01/2024`, `Jan 15, 2024`, Excel dates | `string`, `yyyy-MM-dd` by default |
+| `email` | An email address | `string` |
+| `phone` | 7 to 15 digits, any punctuation | `string`, as written |
+| `enum` | One of `enum`, upper or lower case | `string`, spelled as in `enum` |
 
-function App() {
-  return (
-    <FilefeedProvider>
-      <ImportButton />
-      <FilefeedSheet
-        config={{
-          name: "Users",
-          slug: "users",
-          fields: [
-            { key: "name", label: "Name", type: "string", required: true },
-            { key: "email", label: "Email", type: "email" },
-          ],
-        }}
-        onSubmit={({ rows, slug }) => {
-          console.log(`Submitted ${rows.length} rows for ${slug}`);
-        }}
-      />
-    </FilefeedProvider>
-  );
-}
-```
+A blank cell is `null`. A value that cannot be read is never guessed: it stays as it was in the file and the row is marked with an error.
 
-### Chunked Processing (Large Datasets)
+## Options
 
-```tsx
-<FilefeedWorkbook
-  config={{
-    ...config,
-    processing: { chunkSize: 5000, maxFileSize: 50 * 1024 * 1024 },
-  }}
-  events={{
-    onSubmitStart: () => console.log("Starting chunked submit..."),
-    onSubmitChunk: async ({ rows, chunkIndex, totalChunks }) => {
-      await fetch("/api/import", {
-        method: "POST",
-        body: JSON.stringify({ rows: rows.map(r => r.data), chunkIndex, totalChunks }),
-      });
-    },
-    onSubmitComplete: () => console.log("All chunks submitted!"),
-  }}
-/>
-```
+`FilefeedSheet` takes these as the `processing` prop, `FilefeedWorkbook` as `config.processing`.
 
-### Continue With Unmapped Required Fields
+| Option | Default | |
+| --- | --- | --- |
+| `maxRows`, `maxFileSize` | none | Refuse larger files. The size is in bytes. Excel files are limited to 50 MB. |
+| `chunkSize` | none | Deliver the rows in batches of this size. |
+| `dateInputOrder` | detected | `"dmy"` or `"mdy"`, for dates such as `03/04/2024`. |
+| `dateOutputFormat` | `"yyyy-MM-dd"` | |
+| `skipRows` | none | Rows of the file to ignore, counted from 1. |
+| `autoDetectMetadataRow` | `false` | Drop a last row that contains instructions instead of data. |
+| `allowInvalidRows` | `false` | Let the user submit rows that still have errors. |
+| `allowUnmappedRequired` | `false` | Let the user continue without a column for a required field. |
 
-By default the mapping step blocks Continue until every required field has a source column. Set `processing.allowUnmappedRequired` to let users continue anyway; each row then gets one validation error per unmapped required field ("External ID is required and your file has no column for it") and shows up as invalid in the review step, the same way a live FileFeed feed flags those rows.
+Custom transforms and rules, saved mappings, AI suggestions, theming and all events are covered in the [configuration guide](https://docs.filefeed.io/embedded-importers/configuration).
 
-```tsx
-<FilefeedWorkbook
-  config={{
-    ...config,
-    processing: { allowUnmappedRequired: true },
-  }}
-/>
-```
+## Upgrading from 0.x
 
-### Custom Transforms & Validation
-
-```tsx
-const config: CreateWorkbookConfig = {
-  name: "Import",
-  transformRegistry: {
-    ...defaultTransforms,
-    ssn: (v) => String(v).replace(/\D/g, "").replace(/(\d{3})(\d{2})(\d{4})/, "$1-$2-$3"),
-  },
-  validationRegistry: {
-    isPositive: (value) => Number(value) > 0 || "Must be a positive number",
-  },
-  sheets: [
-    {
-      name: "Records",
-      slug: "records",
-      fields: [
-        { key: "ssn", label: "SSN", type: "string", defaultTransform: "ssn" },
-        { key: "amount", label: "Amount", type: "number", validations: [{ type: "custom", name: "isPositive", message: "" }] },
-      ],
-    },
-  ],
-};
-```
-
-## API Reference
-
-### `FilefeedWorkbook` Props
-
-| Prop | Type | Description |
-|------|------|-------------|
-| `config` | `CreateWorkbookConfig` | Workbook configuration with sheets and fields |
-| `events` | `FilefeedEvents` | Event callbacks |
-| `theme` | `"light" \| "dark"` | UI theme (default: `"light"`) |
-| `className` | `string` | CSS class name |
-
-### `FilefeedEvents`
-
-| Event | Description |
-|-------|-------------|
-| `onDataImported` | File parsed successfully |
-| `onMappingChanged` | Column mapping updated |
-| `onWorkbookComplete` | Single-shot submit (all rows) |
-| `onSubmitStart/Chunk/Complete` | Chunked submit lifecycle |
-| `onStepChange` | Step changed (import/mapping/review) |
-| `onError` | Error occurred (import/processing/submit) |
-| `onReset` | Workbook reset |
-
-### `FieldConfig`
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `key` | `string` | Unique field identifier |
-| `label` | `string` | Display label |
-| `type` | `"string" \| "number" \| "email" \| "date" \| "boolean"` | Field type |
-| `required` | `boolean` | Whether the field is required |
-| `unique` | `boolean` | Enforce uniqueness across all rows |
-| `validations` | `ValidationRule[]` | Additional validation rules |
-| `defaultTransform` | `string` | Transform to apply automatically |
+Version 1.0 changes some output on purpose. Read the [upgrade notes](https://github.com/filefeed/filefeed-react/blob/main/CHANGELOG.md#upgrading-from-0x) first.
 
 ## Development
 
 ```bash
-npm install          # Install dependencies
-npm run typecheck    # Type check
-npm run lint         # Lint
-npm test             # Run tests
-npm run build-lib    # Build for publishing
+npm install
+npm test           # unit and component tests
+npm run typecheck
+npm run lint
+npm run build      # writes dist/ and type-checks it the way a consumer would
 ```
 
 ## License
 
-MIT
+MIT. The bundle includes third-party code listed in [THIRD_PARTY_NOTICES.md](https://github.com/filefeed/filefeed-react/blob/main/THIRD_PARTY_NOTICES.md).

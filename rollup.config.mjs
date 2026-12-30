@@ -1,74 +1,53 @@
-import resolve from '@rollup/plugin-node-resolve';
-import commonjs from '@rollup/plugin-commonjs';
-import typescript from '@rollup/plugin-typescript';
-import postcss from 'rollup-plugin-postcss';
-import terser from '@rollup/plugin-terser';
-import { readFileSync } from 'fs';
+import resolve from "@rollup/plugin-node-resolve";
+import typescript from "@rollup/plugin-typescript";
+import terser from "@rollup/plugin-terser";
+import dts from "rollup-plugin-dts";
+import { readFileSync } from "node:fs";
+import { stylesPlugin } from "./scripts/styles-plugin.mjs";
 
-const pkg = JSON.parse(readFileSync('./package.json', 'utf8'));
+const pkg = JSON.parse(readFileSync("./package.json", "utf8"));
+const externalNames = [...Object.keys(pkg.dependencies), ...Object.keys(pkg.peerDependencies)];
+const external = (id) => externalNames.some((name) => id === name || id.startsWith(`${name}/`));
 
-export default {
-  input: 'src/client.ts',
-  output: [
-    {
-      file: pkg.main,
-      format: 'cjs',
-      sourcemap: true,
-      exports: 'named',
-      inlineDynamicImports: true,
-    },
-    {
-      file: pkg.module || 'dist/index.esm.js',
-      format: 'esm',
-      sourcemap: true,
-      inlineDynamicImports: true,
-    },
-  ],
-  external: [
-    'react',
-    'react-dom',
-    'react/jsx-runtime',
-    'react/jsx-dev-runtime',
-    // heavy libs we want the consumer to bundle from node_modules instead of inlining
-    'xlsx',
-    'papaparse',
-    'jschardet',
-    'zustand',
-    '@mantine/core',
-    '@tabler/icons-react',
-  ],
-  onwarn(warning, warn) {
-    if (
-      warning.code === 'MODULE_LEVEL_DIRECTIVE' &&
-      typeof warning.message === 'string' &&
-      warning.message.includes('use client')
-    ) {
-      return;
-    }
-    warn(warning);
-  },
-  plugins: [
-    resolve({
-      browser: true,
-      preferBuiltins: false,
-      extensions: ['.mjs', '.js', '.json', '.node', '.ts', '.tsx'],
-    }),
-    commonjs(),
-    typescript({
-      tsconfig: './tsconfig.lib.json',
-      declaration: false,
-      rootDir: 'src',
-    }),
-    postcss({
-      inject: true,
-      extract: false,
-      minimize: true,
-    }),
-    terser({
-      format: { comments: false },
-      compress: { passes: 2 },
-      mangle: true,
-      maxWorkers: 1,
-    }),
-  ],
+// Next.js needs the directive at the very top of the entry. Rollup drops it
+// from sources and terser moves it, so it is added to the finished file.
+const useClient = {
+  name: "use-client",
+  renderChunk: { order: "post", handler: (code, chunk) => (chunk.isEntry ? `"use client";\n${code}` : null) },
 };
+
+const output = (format, ext) => ({
+  dir: "dist",
+  format,
+  exports: "named",
+  interop: "auto",
+  entryFileNames: `index.${ext}`,
+  chunkFileNames: `chunks/[name]-[hash].${ext}`,
+});
+
+export default [
+  {
+    input: { index: "src/client.ts" },
+    external,
+    output: [output("es", "mjs"), output("cjs", "cjs")],
+    onwarn(warning, warn) {
+      if (warning.code !== "MODULE_LEVEL_DIRECTIVE") warn(warning);
+    },
+    plugins: [
+      stylesPlugin(),
+      resolve({ browser: true, extensions: [".mjs", ".js", ".ts", ".tsx"] }),
+      typescript({ tsconfig: "./tsconfig.json", noEmit: false, declaration: false, outputToFilesystem: false, exclude: ["**/*.test.*"] }),
+      terser({ format: { comments: false } }),
+      useClient,
+    ],
+  },
+  {
+    input: "src/client.ts",
+    external: (id) => external(id) || id.startsWith("virtual:"),
+    output: [
+      { file: "dist/index.d.ts", format: "es" },
+      { file: "dist/index.d.mts", format: "es" },
+    ],
+    plugins: [dts()],
+  },
+];

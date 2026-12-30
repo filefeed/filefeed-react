@@ -11,21 +11,9 @@ import React, {
   useCallback,
 } from "react";
 import type { ErrorInfo } from "react";
-import {
-  Container,
-  Card,
-  LoadingOverlay,
-  Text,
-  Button,
-  Stack,
-} from "@mantine/core";
-import type {
-  FilefeedSDKProps,
-  FilefeedWorkbookRef,
-  TransformRegistry,
-  ValidationRegistry,
-} from "../types";
-import { Z_INDEX, LAYOUT } from "../constants";
+import { Card, LoadingOverlay } from "@mantine/core";
+import type { CreateWorkbookConfig, FilefeedError, FilefeedSDKProps, FilefeedWorkbookRef } from "../types";
+import { Z_INDEX } from "../constants";
 import { createWorkbookStore } from "../stores/workbookStore";
 import type { WorkbookStore } from "../stores/workbookStore";
 import type { StoreApi } from "zustand/vanilla";
@@ -34,17 +22,17 @@ import { useStore } from "zustand";
 import MappingInterface from "./MappingInterface";
 import { ImportStep } from "./ImportStep";
 import { ReviewStep } from "./ReviewStep";
-import { Providers } from "../app/providers";
+import { Notice } from "./Notice";
+import type { NoticeState } from "./Notice";
+import { Providers } from "../provider/Providers";
 
 import { useManualEntry } from "../hooks/useManualEntry";
-import { useDynamicRowCount } from "../hooks/useDynamicRowCount";
 import { useFileImport } from "../hooks/useFileImport";
-import { useWorkbookSubmit, buildManualRows } from "../hooks/useWorkbookSubmit";
+import { useWorkbookSubmit } from "../hooks/useWorkbookSubmit";
 import {
-  validatePipelineConfig,
-  mappingStateToFieldMappings,
   collectHeaderSamples,
   applyAiColumnMappings,
+  getUnmappedRequiredFields,
   AI_COLUMN_CONFIDENCE_THRESHOLD,
 } from "../utils/dataProcessing";
 import type { AiColumnSuggestion } from "../utils/dataProcessing";
@@ -80,17 +68,12 @@ class FilefeedErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryS
   render() {
     if (this.state.hasError) {
       return (
-        <Stack align="center" justify="center" p="xl" gap="sm" style={{ minHeight: 200 }}>
-          <Text size="sm" c="red.6" fw={500}>Something went wrong in the importer.</Text>
-          <Button
-            size="xs"
-            variant="outline"
-            color="dark"
-            onClick={() => this.setState({ hasError: false })}
-          >
+        <div role="alert" style={{ padding: 32, textAlign: "center" }}>
+          <p>Something went wrong in the importer.</p>
+          <button type="button" onClick={() => this.setState({ hasError: false })}>
             Try again
-          </Button>
-        </Stack>
+          </button>
+        </div>
       );
     }
     return this.props.children;
@@ -105,18 +88,21 @@ type InnerProps = FilefeedSDKProps & { store: StoreApi<WorkbookStore> };
 // to focused step components.
 // ─────────────────────────────────────────────────────────────────────
 
+const NO_FIELDS: never[] = [];
+
 const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
   ({ config, events, theme = "light", className, store }, ref) => {
     const [activeTab, setActiveTab] = useState<Step>("import");
     const [isManualEntryMode, setIsManualEntryMode] = useState(false);
+    const [notice, setNotice] = useState<NoticeState | null>(null);
 
-    // Stable ref for events — avoids stale closures while keeping
-    // callbacks stable so children don't needlessly re-render.
+    // Always the latest handlers, without re-rendering the steps when a host
+    // passes a new object on every render.
     const eventsRef = useRef(events);
     eventsRef.current = events;
 
-    // ── Store: reactive state ────────────────────────────────────────
-    const currentSheet = useStore(store, (s) => s.currentSheet);
+    // The store's copy of the config only changes when its content does.
+    const activeConfig = useStore(store, (s) => s.config);
     const importedData = useStore(store, (s) => s.importedData);
     const mappingState = useStore(store, (s) => s.mappingState);
     const isLoading = useStore(store, (s) => s.isLoading);
@@ -125,11 +111,10 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     const pipelineMappings = useStore(store, (s) => s.pipelineMappings);
     const transformRegistry = useStore(store, (s) => s.transformRegistry);
     const validationRegistry = useStore(store, (s) => s.validationRegistry);
-    // ── Store: stable action references (zustand actions never change) ──
     const {
       setConfig,
+      setRegistries,
       setImportedData,
-      setMapping,
       setMappingBatch,
       clearImportedData,
       setFieldMappings,
@@ -140,92 +125,104 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
       reset: resetStore,
     } = useMemo(() => store.getState(), [store]);
 
-    const currentSheetConfig = config.sheets.find(
-      (s) => s.slug === currentSheet
-    );
+    const currentSheetConfig = activeConfig.sheets[0];
+    const processing = activeConfig.processing;
 
-    // ── Config stability fix ─────────────────────────────────────────
-    // Prevents store reset when consumers pass inline config objects
-    // that are structurally identical but have a new reference.
-    const configJsonRef = useRef("");
-    const registriesRef = useRef<{
-      t?: TransformRegistry;
-      v?: ValidationRegistry;
-    }>({});
+    const reportError = useCallback((type: FilefeedError["type"], message: string, originalError?: unknown) => {
+      setNotice({ kind: "error", message });
+      eventsRef.current?.onError?.({ type, message, originalError });
+    }, []);
 
+    // ── Config changes ───────────────────────────────────────────────
+    // Compared by content, so an inline config object does not reset anything.
+    const configJson = useMemo(() => structureOf(config), [config]);
+    const appliedRef = useRef({ json: configJson, t: config.transformRegistry, v: config.validationRegistry });
     useEffect(() => {
-      const { transformRegistry: t, validationRegistry: v, ...rest } = config;
-      const json = JSON.stringify(rest);
-      const registriesChanged =
-        t !== registriesRef.current.t || v !== registriesRef.current.v;
-
-      if (json !== configJsonRef.current || registriesChanged) {
-        configJsonRef.current = json;
-        registriesRef.current = { t, v };
+      const applied = appliedRef.current;
+      const { transformRegistry: t, validationRegistry: v } = config;
+      if (applied.json !== configJson) {
         setConfig(config);
+        const data = store.getState().importedData;
+        if (data) {
+          setImportedData(data);
+          setActiveTab("mapping");
+        }
+      } else if (applied.t !== t || applied.v !== v) {
+        setRegistries(config);
       }
-    }, [config, setConfig]);
+      appliedRef.current = { json: configJson, t, v };
+    }, [config, configJson, setConfig, setRegistries, setImportedData, store]);
 
-    // Fire step-change event
     useEffect(() => {
       eventsRef.current?.onStepChange?.(activeTab);
     }, [activeTab]);
 
     // ── Hooks ────────────────────────────────────────────────────────
+    const manualContext = useMemo(
+      () => ({ dateOutputFormat: processing?.dateOutputFormat, dateInputOrder: processing?.dateInputOrder }),
+      [processing]
+    );
     const manualEntry = useManualEntry(
-      currentSheetConfig?.fields,
-      validationRegistry
+      currentSheetConfig?.fields ?? NO_FIELDS,
+      transformRegistry,
+      validationRegistry,
+      manualContext
     );
     const resetManual = manualEntry.reset;
 
-    const { setContainerRef: setTableContainerRef, maxRows } =
-      useDynamicRowCount();
-
     const hardResetToImport = useCallback(() => {
+      const current = store.getState().config;
       resetStore();
-      setConfig(config);
+      setConfig(current);
       setActiveTab("import");
       setIsManualEntryMode(false);
+      setNotice(null);
       resetManual();
       eventsRef.current?.onReset?.();
-    }, [config, resetStore, setConfig, resetManual]);
+    }, [store, resetStore, setConfig, resetManual]);
 
-    const { submitRows } = useWorkbookSubmit({
-      chunkSize: config?.processing?.chunkSize,
+    const { submitRows, isSubmitting } = useWorkbookSubmit({
+      chunkSize: processing?.chunkSize,
       eventsRef,
-      onComplete: hardResetToImport,
+      onComplete: (count) => {
+        hardResetToImport();
+        setNotice({
+          kind: "success",
+          message: `${count.toLocaleString("en-US")} ${count === 1 ? "row" : "rows"} submitted.`,
+        });
+      },
+      onError: (message, err) => reportError("submit", message, err),
     });
 
     const { isUploading, triggerFilePicker, handleFile } = useFileImport({
-      config,
+      config: activeConfig,
       onImported: (data) => {
+        setNotice(null);
+        userEditedRef.current = new Set();
         setImportedData(data);
         setActiveTab("mapping");
-        if (isManualEntryMode) {
-          setIsManualEntryMode(false);
-          resetManual();
-        }
         eventsRef.current?.onDataImported?.(data);
-        if (data.metadataRow) {
-          eventsRef.current?.onMetadataRowDetected?.(data.metadataRow);
-        }
+        if (data.metadataRow) eventsRef.current?.onMetadataRowDetected?.(data.metadataRow);
       },
-      onError: (err) => eventsRef.current?.onError?.(err),
+      onError: (err) => reportError("import", err.message, err.originalError),
     });
 
-    // ── Imperative handle ────────────────────────────────────────────
+    const hasData = importedData !== null || manualEntry.rows.length > 0;
     useImperativeHandle(
       ref,
       () => ({
-        reset: () => hardResetToImport(),
+        hasData: () => hasData,
+        reset: hardResetToImport,
         cancelProcessing: () => cancelProcessing(),
       }),
-      [hardResetToImport, cancelProcessing]
+      [hasData, hardResetToImport, cancelProcessing]
     );
 
     // ── Mapping step helpers ─────────────────────────────────────────
+    const userEditedRef = useRef<Set<string>>(new Set());
     const handleMappingChange = useCallback(
-      (mapping: Record<string, string | null>) => {
+      (mapping: Record<string, string | null>, changedColumn?: string) => {
+        if (changedColumn) userEditedRef.current.add(changedColumn);
         setMappingBatch(mapping);
         eventsRef.current?.onMappingChanged?.(mapping);
       },
@@ -240,9 +237,14 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     // can be corrected or removed. While the request is in flight the store
     // flag `aiMappingPending` blocks Continue; it clears on completion,
     // failure or the timeout. Any failure keeps the local mapping.
-    const aiColumnEndpoint = config?.aiColumnSuggestEndpoint;
-    const aiColumnAttemptedRef = useRef<string | null>(null);
-    const aiInflightRef = useRef<{ sig: string; controller: AbortController } | null>(null);
+    // A saved mapping that fits the file is not second-guessed.
+    const hasSavedMapping = Boolean(
+      importedData &&
+        currentSheetConfig?.pipelineMappings?.fieldMappings?.some((m) => importedData.headers.includes(m.source))
+    );
+    const aiColumnEndpoint = hasSavedMapping ? undefined : activeConfig.aiColumnSuggestEndpoint;
+    const aiColumnAttemptedRef = useRef<unknown>(null);
+    const aiInflightRef = useRef<AbortController | null>(null);
     // Source columns whose target came from a confident AI reply. Drives the
     // small confidence dot in the mapping table; cleared on every new import.
     const [aiMappedSources, setAiMappedSources] = useState<string[]>([]);
@@ -251,8 +253,8 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     }, [importedData]);
 
     const finishAiMapping = useCallback(
-      (sig: string) => {
-        if (aiInflightRef.current?.sig !== sig) return;
+      (controller: AbortController) => {
+        if (aiInflightRef.current !== controller) return;
         aiInflightRef.current = null;
         setAiMappingPending(false);
         eventsRef.current?.onAiMappingStateChange?.(false);
@@ -260,29 +262,34 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
       [setAiMappingPending]
     );
 
+    // Leaving the file (start over, manual entry, unmount) ends the request.
     useEffect(() => {
-      if (!aiColumnEndpoint) return;
-      if (!importedData || !currentSheetConfig) return;
-      if (isLoading) return;
-      if (importedData.headers.length === 0) return;
+      if (importedData) return;
+      const running = aiInflightRef.current;
+      if (running) {
+        running.abort();
+        finishAiMapping(running);
+      }
+    }, [importedData, finishAiMapping]);
 
-      const sig = `${importedData.fileName ?? ""}::${importedData.headers.join("|")}`;
-      if (aiColumnAttemptedRef.current === sig) return;
-      aiColumnAttemptedRef.current = sig;
+    useEffect(() => {
+      if (!aiColumnEndpoint || !importedData || !currentSheetConfig || isLoading) return;
+      if (aiColumnAttemptedRef.current === importedData) return;
+      aiColumnAttemptedRef.current = importedData;
 
       // A new import supersedes any request still running for the old one.
       if (aiInflightRef.current) {
-        aiInflightRef.current.controller.abort();
-        finishAiMapping(aiInflightRef.current.sig);
+        aiInflightRef.current.abort();
+        finishAiMapping(aiInflightRef.current);
       }
 
       const controller = new AbortController();
-      aiInflightRef.current = { sig, controller };
+      aiInflightRef.current = controller;
       setAiMappingPending(true);
       eventsRef.current?.onAiMappingStateChange?.(true);
       const timeout = setTimeout(() => {
         controller.abort();
-        finishAiMapping(sig);
+        finishAiMapping(controller);
       }, AI_COLUMN_TIMEOUT_MS);
 
       const headers = importedData.headers;
@@ -322,13 +329,21 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
           const base = store.getState().mappingState;
           const local: Record<string, string | null> = {};
           for (const h of headers) local[h] = base[h] ?? null;
-          const next = applyAiColumnMappings(headers, local, data.mappings, fieldKeys);
+          const next = applyAiColumnMappings(
+            headers,
+            local,
+            data.mappings,
+            fieldKeys,
+            AI_COLUMN_CONFIDENCE_THRESHOLD,
+            userEditedRef.current
+          );
           setMappingBatch(next);
           setAiMappedSources(
             data.mappings
               .filter(
                 (s) =>
                   s &&
+                  !userEditedRef.current.has(s.source) &&
                   typeof s.source === "string" &&
                   s.target &&
                   typeof s.confidence === "number" &&
@@ -339,12 +354,12 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
           );
           eventsRef.current?.onMappingChanged?.(next);
         } catch (err) {
-          if (!controller.signal.aborted && typeof console !== "undefined") {
-            console.warn("[FilefeedWorkbook] AI column mapping failed; keeping local mapping.", err);
+          if (!controller.signal.aborted) {
+            console.warn("[Filefeed] AI column mapping failed; keeping local mapping.", err);
           }
         } finally {
           clearTimeout(timeout);
-          finishAiMapping(sig);
+          finishAiMapping(controller);
         }
       })();
     }, [aiColumnEndpoint, importedData, currentSheetConfig, isLoading, setMappingBatch, setAiMappingPending, finishAiMapping, store]);
@@ -352,147 +367,112 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     // Abort a pending AI request when the workbook unmounts.
     useEffect(
       () => () => {
-        aiInflightRef.current?.controller.abort();
+        aiInflightRef.current?.abort();
         aiInflightRef.current = null;
       },
       []
     );
 
-    const allowUnmappedRequired = Boolean(
-      config?.processing?.allowUnmappedRequired
-    );
+    const allowUnmappedRequired = Boolean(processing?.allowUnmappedRequired);
+    const allowInvalidRows = Boolean(processing?.allowInvalidRows);
 
     const canProceedToReview = useMemo(() => {
-      if (!currentSheetConfig) return false;
-      // Opt-in: unmapped required fields become per-row validation errors
-      // during processing instead of blocking the mapping step.
-      if (allowUnmappedRequired) return true;
-      const pipeline = pipelineMappings || {
-        fieldMappings: mappingStateToFieldMappings(mappingState),
-      };
-      const availableTransforms = transformRegistry
-        ? Object.keys(transformRegistry)
-        : undefined;
-      const cfgErrors = validatePipelineConfig(
-        currentSheetConfig.fields,
-        pipeline,
-        availableTransforms
-      );
-      return !cfgErrors.some((e) =>
-        e.toLowerCase().includes("missing mapping for required field")
-      );
-    }, [currentSheetConfig, pipelineMappings, mappingState, transformRegistry, allowUnmappedRequired]);
+      const mappings = pipelineMappings?.fieldMappings ?? [];
+      if (!currentSheetConfig || mappings.length === 0) return false;
+      return allowUnmappedRequired || getUnmappedRequiredFields(currentSheetConfig.fields, mappings).length === 0;
+    }, [currentSheetConfig, pipelineMappings, allowUnmappedRequired]);
 
-    const isChunkingPlanned = Boolean(
-      config?.processing?.chunkSize && config.processing.chunkSize > 0
-    );
+    const isChunkingPlanned = Boolean(processing?.chunkSize && processing.chunkSize > 0);
 
     const handleContinueToReview = useCallback(async () => {
-      try {
-        if (isChunkingPlanned) {
-          void processOnContinue().catch((err: unknown) => {
-            eventsRef.current?.onError?.({
-              type: "processing",
-              message:
-                err instanceof Error ? err.message : "Processing failed",
-              originalError: err,
-            });
-          });
-        } else {
-          await processOnContinue();
+      setNotice(null);
+      const run = async () => {
+        try {
+          const finished = await processOnContinue();
+          if (finished) eventsRef.current?.onValidationComplete?.(store.getState().validationErrors);
+          return finished;
+        } catch (err) {
+          reportError("processing", err instanceof Error ? err.message : "The file could not be processed.", err);
+          return false;
         }
+      };
+      if (isChunkingPlanned) {
         setActiveTab("review");
-      } catch (err) {
-        eventsRef.current?.onError?.({
-          type: "processing",
-          message: err instanceof Error ? err.message : "Processing failed",
-          originalError: err,
-        });
+        if (!(await run()) && !store.getState().isLoading) setActiveTab((t) => (t === "review" ? "mapping" : t));
+      } else if (await run()) {
+        setActiveTab("review");
       }
-    }, [isChunkingPlanned, processOnContinue]);
+    }, [isChunkingPlanned, processOnContinue, reportError, store]);
 
     // ── Submit handlers ──────────────────────────────────────────────
-    const handleImportSubmit = useCallback(() => {
-      if (!currentSheetConfig) return;
-      const rows = buildManualRows(
-        manualEntry.manualEntryData,
-        currentSheetConfig.fields,
-        validationRegistry
-      );
-      submitRows(rows);
-    }, [
-      manualEntry.manualEntryData,
-      currentSheetConfig,
-      validationRegistry,
-      submitRows,
-    ]);
-
-    const handleReviewSubmit = useCallback(() => {
-      submitRows(store.getState().processedData);
-    }, [store, submitRows]);
+    const submit = useCallback(
+      (rows: Parameters<typeof submitRows>[0]) => {
+        if (!allowInvalidRows && rows.some((r) => !r.isValid)) return;
+        setNotice(null);
+        void submitRows(rows);
+      },
+      [allowInvalidRows, submitRows]
+    );
 
     const handleBackToMapping = useCallback(() => {
       cancelProcessing();
       setProcessedRows([]);
+      setNotice(null);
       setActiveTab("mapping");
     }, [cancelProcessing, setProcessedRows]);
 
     const handleStartManualEntry = useCallback(() => {
+      setNotice(null);
       setIsManualEntryMode(true);
       clearImportedData();
-      setMapping({});
-    }, [clearImportedData, setMapping]);
+    }, [clearImportedData]);
 
-    // ── Progress toast ───────────────────────────────────────────────
-    const percent = Math.max(
-      0,
-      Math.min(100, Math.round((processingProgress || 0) * 100))
-    );
+    const percent = Math.max(0, Math.min(100, Math.round((processingProgress || 0) * 100)));
+    if (!currentSheetConfig) return null;
 
-    // ── Render ───────────────────────────────────────────────────────
     return (
       <div
         className={`filefeed-workbook ${className || ""}`}
         data-theme={theme}
         role="region"
-        aria-label="Data import workbook"
+        aria-label="Data import"
         style={{ position: "relative" }}
       >
         <LoadingOverlay
           visible={isLoading && !(activeTab === "review" && isChunkingPlanned)}
           zIndex={Z_INDEX.LOADING_OVERLAY}
-          overlayProps={{ opacity: 0.15, blur: 1 }}
+          overlayProps={{ color: "var(--ff-bg)", backgroundOpacity: 0.6 }}
+          loaderProps={{ color: "var(--ff-text)" }}
         />
 
-        <Container size="xl" py="xl">
-          {!currentSheetConfig ? null : activeTab === "mapping" &&
-            importedData ? (
-            <Card shadow="sm" padding={0} radius="md" withBorder>
-              <MappingInterface
-                importedHeaders={importedData.headers}
-                fields={currentSheetConfig.fields}
-                mapping={mappingState}
-                onMappingChange={handleMappingChange}
-                importedData={importedData}
-                onBack={hardResetToImport}
-                onContinue={handleContinueToReview}
-                fieldMappings={pipelineMappings?.fieldMappings}
-                onFieldMappingsChange={setFieldMappings}
-                transformRegistry={transformRegistry}
-                isProcessing={isLoading}
-                canContinue={canProceedToReview}
-                aiMappingPending={aiMappingPending}
-                allowUnmappedRequired={allowUnmappedRequired}
-                aiMappedSources={aiMappedSources}
-              />
-            </Card>
+        <Card padding="md" radius="md" withBorder className="ff-card">
+          {notice ? <Notice notice={notice} onClose={() => setNotice(null)} /> : null}
+          {activeTab === "mapping" && importedData ? (
+            <MappingInterface
+              importedHeaders={importedData.headers}
+              fields={currentSheetConfig.fields}
+              mapping={mappingState}
+              onMappingChange={handleMappingChange}
+              importedData={importedData}
+              onBack={hardResetToImport}
+              onContinue={handleContinueToReview}
+              fieldMappings={pipelineMappings?.fieldMappings}
+              onFieldMappingsChange={setFieldMappings}
+              transformRegistry={transformRegistry}
+              isProcessing={isLoading}
+              canContinue={canProceedToReview}
+              aiMappingPending={aiMappingPending}
+              allowUnmappedRequired={allowUnmappedRequired}
+              aiMappedSources={aiMappedSources}
+            />
           ) : activeTab === "review" && importedData ? (
             <ReviewStep
               store={store}
               sheetConfig={currentSheetConfig}
-              onSubmit={handleReviewSubmit}
+              onSubmit={() => submit(store.getState().processedData)}
               onBack={handleBackToMapping}
-              isChunkingPlanned={isChunkingPlanned}
+              isSubmitting={isSubmitting}
+              allowInvalidRows={allowInvalidRows}
             />
           ) : (
             <ImportStep
@@ -500,41 +480,35 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
               isManualEntryMode={isManualEntryMode}
               onStartManualEntry={handleStartManualEntry}
               onBack={hardResetToImport}
-              onSubmit={handleImportSubmit}
-              isLoading={isLoading}
+              onSubmit={() => submit(manualEntry.rows)}
               isUploading={isUploading}
+              isSubmitting={isSubmitting}
+              allowInvalidRows={allowInvalidRows}
               triggerFilePicker={triggerFilePicker}
               handleFile={handleFile}
               manualEntry={manualEntry}
-              setTableContainerRef={setTableContainerRef}
-              maxRows={maxRows}
             />
           )}
-        </Container>
+        </Card>
 
-        {/* Chunked-processing progress toast */}
-        {isLoading && isChunkingPlanned && (
+        {isLoading && isChunkingPlanned && activeTab === "review" && (
           <div
             role="status"
-            aria-live="polite"
             style={{
               position: "absolute",
               left: "50%",
               bottom: 16,
               transform: "translateX(-50%)",
-              background: "var(--ff-toast-bg, rgba(0,0,0,0.9))",
-              color: "var(--ff-toast-text, white)",
-              padding: "10px 14px",
+              background: "var(--ff-primary)",
+              color: "var(--ff-primary-text)",
+              padding: "8px 14px",
               borderRadius: 8,
-              fontSize: 12,
+              fontSize: 12.5,
               fontWeight: 600,
               zIndex: Z_INDEX.PROGRESS_TOAST,
-              boxShadow: "0 6px 16px rgba(0,0,0,0.3)",
-              width: LAYOUT.PROGRESS_TOAST_WIDTH,
-              textAlign: "center",
             }}
           >
-            Processing data… {percent}%
+            Processing {percent}%
           </div>
         )}
       </div>
@@ -542,26 +516,43 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
   }
 );
 
+/** The part of the config that is data. Functions are compared by reference instead. */
+function structureOf({ transformRegistry: _t, validationRegistry: _v, ...rest }: CreateWorkbookConfig): string {
+  return JSON.stringify(rest);
+}
+
+/** Labels are optional in plain JavaScript; the field key is a readable fallback. */
+function withLabels(config: CreateWorkbookConfig): CreateWorkbookConfig {
+  return {
+    ...config,
+    sheets: (config.sheets ?? []).map((s) => ({
+      ...s,
+      fields: (s.fields ?? []).map((f) => (f.label ? f : { ...f, label: f.key })),
+    })),
+  };
+}
+
 // ─────────────────────────────────────────────────────────────────────
-// Public wrapper — creates an isolated store per instance and provides
-// the Mantine context tree.
+// Public wrapper: one store per instance, so several importers can share a page.
 // ─────────────────────────────────────────────────────────────────────
 
 FilefeedWorkbookInner.displayName = "FilefeedWorkbookInner";
 
 const FilefeedWorkbook = forwardRef<FilefeedWorkbookRef, FilefeedSDKProps>(
   (props, ref) => {
-    const store = useMemo<StoreApi<WorkbookStore>>(
-      () => createWorkbookStore(),
-      []
-    );
+    const config = useMemo(() => withLabels(props.config), [props.config]);
+    const [store] = useState<StoreApi<WorkbookStore>>(() => {
+      const created = createWorkbookStore();
+      created.getState().setConfig(config);
+      return created;
+    });
     const handleBoundaryError = useCallback((err: Error) => {
       props.events?.onError?.({ type: "processing", message: err.message, originalError: err });
     }, [props.events]);
     return (
       <FilefeedErrorBoundary onError={handleBoundaryError}>
         <Providers colorScheme={props.theme}>
-          <FilefeedWorkbookInner ref={ref} {...props} store={store} />
+          <FilefeedWorkbookInner ref={ref} {...props} config={config} store={store} />
         </Providers>
       </FilefeedErrorBoundary>
     );

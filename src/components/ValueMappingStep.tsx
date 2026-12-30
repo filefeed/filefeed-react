@@ -24,6 +24,7 @@ import {
   IconAlertTriangle,
 } from "@tabler/icons-react";
 import { Z_INDEX } from "../constants";
+import { Providers } from "../provider/Providers";
 import type { UniqueValueBucket, ValueMappingSuggestion } from "../utils/valueMapping";
 import { suggestValueMapping } from "../utils/valueMapping";
 
@@ -35,6 +36,7 @@ export interface ValueMappingStepProps {
   onChange: (mappings: Record<string, Record<string, string>>) => void;
   onBack: () => void;
   onContinue: () => void;
+  theme?: "light" | "dark";
 }
 
 interface BucketState {
@@ -69,7 +71,7 @@ function confidenceTone(c: number): { color: string; label: string } {
   return { color: "red", label: "none" };
 }
 
-export function ValueMappingStep({
+function ValueMappingStepInner({
   buckets,
   initialMappings,
   onChange,
@@ -114,54 +116,29 @@ export function ValueMappingStep({
     onChange(out);
   };
 
+  const commit = (next: Record<string, BucketState>) => {
+    setState(next);
+    emit(next);
+  };
+
   const updateSelection = (fieldKey: string, source: string, target: string | null) => {
-    setState((prev) => {
-      const next = {
-        ...prev,
-        [fieldKey]: {
-          ...prev[fieldKey],
-          selections: { ...prev[fieldKey].selections, [source]: target },
-        },
-      };
-      emit(next);
-      return next;
-    });
+    const bucket = state[fieldKey];
+    commit({ ...state, [fieldKey]: { ...bucket, selections: { ...bucket.selections, [source]: target } } });
   };
 
-  const applyAllSuggestions = () => {
-    setState((prev) => {
-      const next: Record<string, BucketState> = {};
-      for (const fieldKey of Object.keys(prev)) {
-        const b = prev[fieldKey];
-        const selections = { ...b.selections };
-        for (const source of Object.keys(b.suggestions)) {
-          const sug = b.suggestions[source];
-          if (sug.target && sug.confidence >= 0.75 && !selections[source]) {
-            selections[source] = sug.target;
-          }
-        }
-        next[fieldKey] = { ...b, selections };
-      }
-      emit(next);
-      return next;
-    });
+  const withSuggestions = (bucket: BucketState): BucketState => {
+    const selections = { ...bucket.selections };
+    for (const [source, sug] of Object.entries(bucket.suggestions)) {
+      if (sug.target && sug.confidence >= 0.75 && !selections[source]) selections[source] = sug.target;
+    }
+    return { ...bucket, selections };
   };
 
-  const applyBucketSuggestions = (fieldKey: string) => {
-    setState((prev) => {
-      const b = prev[fieldKey];
-      const selections = { ...b.selections };
-      for (const source of Object.keys(b.suggestions)) {
-        const sug = b.suggestions[source];
-        if (sug.target && sug.confidence >= 0.75 && !selections[source]) {
-          selections[source] = sug.target;
-        }
-      }
-      const next = { ...prev, [fieldKey]: { ...b, selections } };
-      emit(next);
-      return next;
-    });
-  };
+  const applyAllSuggestions = () =>
+    commit(Object.fromEntries(Object.entries(state).map(([key, b]) => [key, withSuggestions(b)])));
+
+  const applyBucketSuggestions = (fieldKey: string) =>
+    commit({ ...state, [fieldKey]: withSuggestions(state[fieldKey]) });
 
   return (
     <Stack gap="md" p="lg" style={{ maxWidth: 980, margin: "0 auto" }}>
@@ -170,15 +147,14 @@ export function ValueMappingStep({
           <Title order={3} mb={4} style={{ letterSpacing: "-0.01em" }}>
             Map values to your schema
           </Title>
-          <Text size="sm" c="dimmed">
-            Some values in your file don't match the target options. Confirm or adjust the
+          <Text size="sm" c="var(--ff-text-muted)">
+            Some values in your file don&apos;t match the target options. Confirm or adjust the
             suggested mappings before continuing.
           </Text>
         </Box>
         <Button
           leftSection={<IconSparkles size={16} />}
-          variant="filled"
-          color="dark"
+          className="ff-btn-primary"
           onClick={applyAllSuggestions}
           disabled={totals.suggested === 0}
         >
@@ -186,7 +162,7 @@ export function ValueMappingStep({
         </Button>
       </Group>
 
-      <Paper withBorder radius="md" p="md" bg="gray.0">
+      <Paper withBorder radius="md" p="md" bg="var(--ff-bg-subtle)" className="ff-card">
         <Group gap="xl">
           <Stat label="Unique values" value={String(totals.total)} />
           <Stat label="Resolved" value={`${totals.resolved} / ${totals.total}`} accent={totals.resolved === totals.total ? "teal" : undefined} />
@@ -210,8 +186,7 @@ export function ValueMappingStep({
               withBorder
               radius="md"
               padding="lg"
-              shadow="xs"
-              style={{ borderColor: bucketResolved === bucket.values.length ? "var(--mantine-color-teal-3)" : undefined }}
+              className="ff-card"
             >
               <Group justify="space-between" mb="md">
                 <Box>
@@ -226,15 +201,14 @@ export function ValueMappingStep({
                       </Badge>
                     )}
                   </Group>
-                  <Text size="xs" c="dimmed" mt={4}>
+                  <Text size="xs" c="var(--ff-text-muted)" mt={4}>
                     Target options: {bucket.enumValues.join(", ")}
                   </Text>
                 </Box>
                 {bucketSuggestable > 0 && (
                   <Button
                     size="xs"
-                    variant="subtle"
-                    color="dark"
+                    className="ff-btn-secondary"
                     leftSection={<IconSparkles size={14} />}
                     onClick={() => applyBucketSuggestions(bucket.fieldKey)}
                   >
@@ -257,20 +231,20 @@ export function ValueMappingStep({
                         p="sm"
                         style={{
                           borderRadius: 8,
-                          border: "1px solid var(--mantine-color-gray-2)",
-                          background: selected ? "var(--mantine-color-gray-0)" : "white",
+                          border: "1px solid var(--ff-border)",
+                          background: selected ? "var(--ff-bg-subtle)" : "var(--ff-bg)",
                         }}
                       >
                         <Box style={{ flex: "0 0 240px" }}>
                           <Text size="sm" fw={500} truncate>
                             {v.value}
                           </Text>
-                          <Text size="xs" c="dimmed">
+                          <Text size="xs" c="var(--ff-text-muted)">
                             {v.count.toLocaleString()} row{v.count === 1 ? "" : "s"}
                           </Text>
                         </Box>
 
-                        <Box style={{ flex: "0 0 32px", color: "var(--mantine-color-gray-5)" }}>
+                        <Box style={{ flex: "0 0 32px", color: "var(--ff-text-muted)" }}>
                           <IconArrowRight size={16} />
                         </Box>
 
@@ -285,6 +259,8 @@ export function ValueMappingStep({
                             nothingFoundMessage="No option"
                             comboboxProps={selectComboboxProps}
                             size="sm"
+                            aria-label={`Value for ${v.value}`}
+                            classNames={{ input: "ff-input", dropdown: "ff-dropdown" }}
                           />
                         </Box>
 
@@ -322,14 +298,14 @@ export function ValueMappingStep({
 
       <Group justify="space-between" mt="md">
         <Button
-          variant="default"
+          className="ff-btn-secondary"
           leftSection={<IconArrowLeft size={16} />}
           onClick={onBack}
         >
           Back to mapping
         </Button>
         <Button
-          color="dark"
+          className="ff-btn-primary"
           rightSection={<IconArrowRight size={16} />}
           onClick={onContinue}
         >
@@ -340,10 +316,19 @@ export function ValueMappingStep({
   );
 }
 
+/** Stand-alone screen for matching file values to enum values. */
+export function ValueMappingStep(props: ValueMappingStepProps) {
+  return (
+    <Providers colorScheme={props.theme}>
+      <ValueMappingStepInner {...props} />
+    </Providers>
+  );
+}
+
 function Stat({ label, value, accent }: { label: string; value: string; accent?: string }) {
   return (
     <Box>
-      <Text size="xs" c="dimmed" tt="uppercase" fw={600} style={{ letterSpacing: "0.05em" }}>
+      <Text size="xs" c="var(--ff-text-muted)" tt="uppercase" fw={600} style={{ letterSpacing: "0.05em" }}>
         {label}
       </Text>
       <Text fw={700} size="lg" c={accent}>
@@ -352,5 +337,3 @@ function Stat({ label, value, accent }: { label: string; value: string; accent?:
     </Box>
   );
 }
-
-export default ValueMappingStep;

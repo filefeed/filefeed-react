@@ -8,7 +8,27 @@ import {
   PipelineMappings,
   TransformRegistry,
   ValidationRegistry,
+  ValidationCode,
 } from "../types";
+import {
+  DEFAULT_DATE_FORMAT,
+  formatDate,
+  inferDateOrder,
+  parseBoolean,
+  parseDateInFormat,
+  parseFlexibleDate,
+  parseNumber,
+} from "./coerce";
+import type { DateOrder } from "./coerce";
+
+export { formatDate, parseFlexibleDate } from "./coerce";
+
+const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+
+export const isBlank = (v: unknown): boolean =>
+  v === null || v === undefined || (typeof v === "string" && v.trim() === "");
+
+const labelOf = (field: FieldConfig): string => field.label || field.key;
 
 // Backend-compatible defaults and helpers (CSV/XLSX lightweight parity)
 export const defaultTransforms: TransformRegistry = {
@@ -16,11 +36,16 @@ export const defaultTransforms: TransformRegistry = {
   toUpperCase: (v) => (v == null ? v : String(v).toUpperCase()),
   capitalize: (v) => {
     if (v == null) return v;
-    const s = String(v).toLowerCase();
-    return s.replace(/\b\w/g, (c) => c.toUpperCase());
+    // Letters after a space, hyphen or a one-letter prefix (O'Brien, D'Souza),
+    // but not after an apostrophe inside a word (it's) or an accent (jérôme).
+    return String(v)
+      .toLowerCase()
+      .replace(/(^|[^\p{L}\p{N}\p{M}'’])(\p{L}['’])?(\p{L})/gu, (_, before, prefix, letter) =>
+        before + (prefix ?? "").toUpperCase() + letter.toUpperCase()
+      );
   },
   trim: (v) => (v == null ? v : String(v).trim()),
-  toNumber: (v) => (v == null || v === "" ? null : Number(v)),
+  toNumber: (v) => (isBlank(v) ? null : parseNumber(v) ?? v),
   formatPhoneNumber: (v) =>
     v == null ? v : String(v).replace(/[^0-9]/g, ""),
   formatEmail: (v) => (v == null ? v : String(v).trim().toLowerCase()),
@@ -61,11 +86,11 @@ export function transformExample(key: string): string | undefined {
 
 export const applyNamedTransform = (
   value: unknown,
-  transformName?: string,
+  transformName?: string | null,
   registry?: TransformRegistry
 ): unknown => {
   if (!transformName) return value;
-  const fn = registry?.[transformName];
+  const fn = registry && hasOwn(registry, transformName) ? registry[transformName] : undefined;
   try {
     return fn ? fn(value) : value;
   } catch {
@@ -134,7 +159,7 @@ export const processImportedDataWithMappings = (
   pipeline: PipelineMappings,
   registry: TransformRegistry = defaultTransforms,
   validationRegistry?: ValidationRegistry,
-  globals?: { dateOutputFormat?: string }
+  globals?: ProcessingContext
 ): DataRow[] => {
   const rows = processRowBatch(
     importedData.rows,
@@ -145,7 +170,7 @@ export const processImportedDataWithMappings = (
     registry,
     validationRegistry,
     importedData.fileType,
-    globals
+    withInferredDateOrders(globals, importedData.rows, fields, pipeline)
   );
 
   return applyUniquenessChecks(rows, fields);
@@ -153,153 +178,131 @@ export const processImportedDataWithMappings = (
 
 
 // Validation utilities
+
+const failsType = (value: unknown, field: FieldConfig, dateFormat: string): string | null => {
+  const label = labelOf(field);
+  switch (field.type) {
+    case "number":
+      return parseNumber(value) === null ? `${label} must be a valid number` : null;
+    case "email":
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value).trim())
+        ? null
+        : `${label} must be a valid email address`;
+    case "date":
+      return readDate(value, dateFormat) === null ? `${label} must be a valid date` : null;
+    case "boolean":
+      return parseBoolean(value) === null ? `${label} must be true or false` : null;
+    case "phone": {
+      const digits = String(value).replace(/[^0-9]/g, "");
+      return digits.length < 7 || digits.length > 15
+        ? `${label} must be a valid phone number (7-15 digits)`
+        : null;
+    }
+    case "enum": {
+      if (!field.enum?.length) return null;
+      const s = String(value).trim().toLowerCase();
+      return field.enum.some((e) => e.toLowerCase() === s)
+        ? null
+        : `${label} must be one of: ${field.enum.join(", ")}`;
+    }
+    default:
+      return null;
+  }
+};
+
+/** Processed dates are already in the output format, so that reading is tried first. */
+const readDate = (value: unknown, dateFormat: string): Date | null =>
+  (typeof value === "string" ? parseDateInFormat(value, dateFormat) : null) ?? parseFlexibleDate(value);
+
 export const validateFieldWithRegistry = (
   value: unknown,
   field: FieldConfig,
   rowIndex: number,
   rowData: Record<string, unknown> = {},
-  registry?: ValidationRegistry
+  registry?: ValidationRegistry,
+  globals?: ProcessingContext
 ): ValidationError[] => {
   const errors: ValidationError[] = [];
+  const dateFormat = getDateOutputFormat(field.format, globals?.dateOutputFormat);
+  const add = (message: string, code: ValidationCode) =>
+    errors.push({ row: rowIndex, field: field.key, message, severity: "error", code });
 
-  // Required validation
-  if (field.required && (value === null || value === undefined || value === "")) {
-    errors.push({
-      row: rowIndex,
-      field: field.key,
-      message: `${field.label} is required`,
-      severity: "error",
-    });
-    return errors; // Don't continue if required field is empty
+  const blank = isBlank(value);
+  if (blank && field.required) {
+    add(`${labelOf(field)} is required`, "required");
+    return errors;
   }
 
-  // Type validation
-  if (value !== null && value !== undefined && value !== "") {
-    switch (field.type) {
-      case "number":
-        if (isNaN(Number(value))) {
-          errors.push({
-            row: rowIndex,
-            field: field.key,
-            message: `${field.label} must be a valid number`,
-            severity: "error",
-          });
-        }
-        break;
-      case "email":
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        if (!emailRegex.test(String(value))) {
-          errors.push({
-            row: rowIndex,
-            field: field.key,
-            message: `${field.label} must be a valid email address`,
-            severity: "error",
-          });
-        }
-        break;
-      case "date":
-        if (parseFlexibleDate(value) === null) {
-          errors.push({
-            row: rowIndex,
-            field: field.key,
-            message: `${field.label} must be a valid date`,
-            severity: "error",
-          });
-        }
-        break;
-      case "enum": {
-        if (field.enum && field.enum.length) {
-          const s = String(value).trim();
-          const ok = field.enum.some((e) => e.toLowerCase() === s.toLowerCase());
-          if (!ok) {
-            errors.push({
-              row: rowIndex,
-              field: field.key,
-              message: `${field.label} must be one of: ${field.enum.join(", ")}`,
-              severity: "error",
-            });
-          }
-        }
-        break;
-      }
-      case "boolean": {
-        const booleanValues = ["true", "false", "1", "0", "yes", "no"];
-        if (!booleanValues.includes(String(value).toLowerCase())) {
-          errors.push({
-            row: rowIndex,
-            field: field.key,
-            message: `${field.label} must be a valid boolean value`,
-            severity: "error",
-          });
-        }
-        break;
-      }
-      case "phone": {
-        const digits = String(value).replace(/[^0-9]/g, "");
-        if (digits.length < 7 || digits.length > 15) {
-          errors.push({
-            row: rowIndex,
-            field: field.key,
-            message: `${field.label} must be a valid phone number (7-15 digits)`,
-            severity: "error",
-          });
-        }
-        break;
-      }
+  if (!blank) {
+    const typeError = failsType(value, field, dateFormat);
+    if (typeError) {
+      add(typeError, field.type === "enum" ? "enum" : "type");
+      return errors; // Rules on a value of the wrong type only add noise.
     }
   }
 
-  // Custom validations
-  if (field.validations) {
-    field.validations.forEach((validation) => {
-      if (validation.type === "custom" && registry && validation.name) {
-        const fn = registry[validation.name];
-        if (typeof fn === "function") {
-          try {
-            const res = fn(value, field, rowIndex, rowData, validation.args as Record<string, unknown>);
-            if (res === false) {
-              errors.push({
-                row: rowIndex,
-                field: field.key,
-                message: validation.message || `${field.label} failed validation`,
-                severity: "error",
-              });
-            } else if (typeof res === "string") {
-              errors.push({
-                row: rowIndex,
-                field: field.key,
-                message: res,
-                severity: "error",
-              });
-            } else if (res && typeof res === "object") {
-              const maybe = res as ValidationError;
-              errors.push({
-                row: maybe.row ?? rowIndex,
-                field: maybe.field ?? field.key,
-                message: maybe.message || validation.message || `${field.label} failed validation`,
-                severity: maybe.severity || "error",
-              });
-            }
-          } catch {
-            errors.push({
-              row: rowIndex,
-              field: field.key,
-              message: validation.message || `${field.label}: custom validator threw an error`,
-              severity: "error",
-            });
-          }
-          return;
+  for (const rule of field.validations ?? []) {
+    if (rule.type === "custom") {
+      const fn = registry && rule.name && hasOwn(registry, rule.name) ? registry[rule.name] : undefined;
+      if (typeof fn !== "function") continue;
+      const fallback = rule.message || `${labelOf(field)} is not valid`;
+      try {
+        const res = fn(value, field, rowIndex, rowData, rule.args);
+        if (res === false) add(fallback, "custom");
+        else if (typeof res === "string") add(res || fallback, "custom");
+        else if (res && typeof res === "object") {
+          errors.push({
+            row: res.row ?? rowIndex,
+            field: res.field ?? field.key,
+            message: res.message || fallback,
+            severity: res.severity || "error",
+            code: "custom",
+          });
         }
+      } catch {
+        add(rule.message || `${labelOf(field)}: custom validator threw an error`, "custom");
       }
-      const validationError = validateRule(value, validation, field, rowIndex);
-      if (validationError) {
-        errors.push(validationError);
-      }
-    });
+      continue;
+    }
+    if (blank) continue;
+    const message = validateRule(value, rule, field, dateFormat);
+    if (message) add(message, rule.type);
   }
 
   return errors;
 };
+
+/** Validates a finished row, so rules that look at other fields see all of them. */
+export const validateRow = (
+  data: Record<string, unknown>,
+  fields: FieldConfig[],
+  rowIndex: number,
+  mappedKeys: ReadonlySet<string> | null,
+  registry?: ValidationRegistry,
+  globals?: ProcessingContext
+): ValidationError[] => {
+  const errors: ValidationError[] = [];
+  for (const field of fields) {
+    if (mappedKeys && !mappedKeys.has(field.key) && isBlank(data[field.key])) {
+      if (field.required) {
+        errors.push({
+          row: rowIndex,
+          field: field.key,
+          message: unmappedRequiredMessage(field),
+          severity: "error",
+          code: "unmapped",
+        });
+      }
+      continue;
+    }
+    const found = validateFieldWithRegistry(data[field.key], field, rowIndex, data, registry, globals);
+    for (const e of found) errors.push(e);
+  }
+  return errors;
+};
+
+export const hasBlockingError = (errors: ValidationError[]): boolean =>
+  errors.some((e) => e.severity === "error");
 
 const REGEX_CACHE_MAX = 200;
 const regexCache = new Map<string, RegExp>();
@@ -316,167 +319,61 @@ function getCachedRegex(pattern: string): RegExp {
   return re;
 }
 
+const isTextType = (t: FieldConfig["type"]): boolean =>
+  t === "string" || t === "email" || t === "phone";
+
+/** Returns the error message, or null when the value passes. */
 const validateRule = (
   value: unknown,
   rule: ValidationRule,
   field: FieldConfig,
-  rowIndex: number
-): ValidationError | null => {
-  switch (rule.type) {
-    case "regex":
-      if (value && rule.value != null) {
-        try {
-          if (!getCachedRegex(String(rule.value)).test(String(value))) {
-            return {
-              row: rowIndex,
-              field: field.key,
-              message: rule.message,
-              severity: "error",
-            };
-          }
-        } catch {
-          return {
-            row: rowIndex,
-            field: field.key,
-            message: `Invalid regex pattern: ${rule.value}`,
-            severity: "error",
-          };
-        }
-      }
-      break;
-    case "min":
-      if (rule.value != null) {
-        const minVal = Number(rule.value);
-        if (field.type === "number" && Number(value) < minVal) {
-          return { row: rowIndex, field: field.key, message: rule.message, severity: "error" };
-        }
-        if (field.type === "string" && String(value).length < minVal) {
-          return { row: rowIndex, field: field.key, message: rule.message, severity: "error" };
-        }
-        if (field.type === "date" && value) {
-          const dateVal = new Date(String(value)).getTime();
-          const minDate = new Date(String(rule.value)).getTime();
-          if (!isNaN(dateVal) && !isNaN(minDate) && dateVal < minDate) {
-            return { row: rowIndex, field: field.key, message: rule.message, severity: "error" };
-          }
-        }
-      }
-      break;
-    case "max":
-      if (rule.value != null) {
-        const maxVal = Number(rule.value);
-        if (field.type === "number" && Number(value) > maxVal) {
-          return { row: rowIndex, field: field.key, message: rule.message, severity: "error" };
-        }
-        if (field.type === "string" && String(value).length > maxVal) {
-          return { row: rowIndex, field: field.key, message: rule.message, severity: "error" };
-        }
-        if (field.type === "date" && value) {
-          const dateVal = new Date(String(value)).getTime();
-          const maxDate = new Date(String(rule.value)).getTime();
-          if (!isNaN(dateVal) && !isNaN(maxDate) && dateVal > maxDate) {
-            return { row: rowIndex, field: field.key, message: rule.message, severity: "error" };
-          }
-        }
-      }
-      break;
-    case "custom":
-      // Custom validation would be handled by the consuming application
-      break;
+  dateFormat: string
+): string | null => {
+  if (rule.value == null) return null;
+  const label = labelOf(field);
+
+  if (rule.type === "regex") {
+    try {
+      return getCachedRegex(String(rule.value)).test(String(value))
+        ? null
+        : rule.message || `${label} is not in the expected format`;
+    } catch {
+      return `Invalid regex pattern: ${rule.value}`;
+    }
   }
-  return null;
+
+  const isMin = rule.type === "min";
+  let actual: number | undefined;
+  let limit: number | undefined;
+  let fallback = `${label} must be ${isMin ? "at least" : "at most"} ${rule.value}`;
+  if (field.type === "number") {
+    actual = parseNumber(value) ?? undefined;
+    limit = Number(rule.value);
+  } else if (field.type === "date") {
+    actual = readDate(value, dateFormat)?.getTime();
+    limit = parseFlexibleDate(rule.value)?.getTime();
+    fallback = `${label} must be ${isMin ? "on or after" : "on or before"} ${rule.value}`;
+  } else if (isTextType(field.type)) {
+    actual = String(value).length;
+    limit = Number(rule.value);
+    fallback += " characters";
+  }
+  if (actual === undefined || limit === undefined || Number.isNaN(limit)) return null;
+  const ok = isMin ? actual >= limit : actual <= limit;
+  return ok ? null : rule.message || fallback;
 };
 
 // Data transformation utilities
-const excelSerialToDate = (serial: number): Date => {
-  const excelEpoch = Date.UTC(1899, 11, 30);
-  const ms = Math.round(serial * 86400000);
-  return new Date(excelEpoch + ms);
-};
 
-const EXCEL_SERIAL_MIN = 365;
-const EXCEL_SERIAL_MAX = 600000;
-
-const pad2 = (n: number): string => (n < 10 ? `0${n}` : String(n));
-
-export function formatDate(d: Date, output: string = "dd/MM/yyyy"): string {
-  if (!d || isNaN(d.getTime())) return "";
-  const yyyy = d.getUTCFullYear();
-  const mm = pad2(d.getUTCMonth() + 1);
-  const dd = pad2(d.getUTCDate());
-  switch (output) {
-    case "yyyy-MM-dd":
-      return `${yyyy}-${mm}-${dd}`;
-    case "MM/dd/yyyy":
-      return `${mm}/${dd}/${yyyy}`;
-    case "dd/MM/yyyy":
-    default:
-      return `${dd}/${mm}/${yyyy}`;
-  }
-}
-
-/**
- * Best-effort date parser that handles the messiest mix found in real-world
- * source files: Excel serials, ISO 8601 (with or without time), DD/MM/YYYY
- * and US MM/DD/YYYY. Returns a Date in UTC, or null on failure. Order of
- * attempts matters: ISO first (unambiguous), then DD/MM/YYYY (UK default),
- * then US MM/DD/YYYY as last resort.
- */
-export function parseFlexibleDate(
-  value: unknown,
-  sourceFileType?: string
-): Date | null {
-  if (value == null || value === "") return null;
-
-  if (value instanceof Date) {
-    return isNaN(value.getTime()) ? null : value;
-  }
-
-  if (typeof value === "number") {
-    const isExcelSource =
-      sourceFileType === "excel" ||
-      sourceFileType === "xlsx" ||
-      sourceFileType === "xls";
-    const maybeExcel =
-      isExcelSource && value > EXCEL_SERIAL_MIN && value < EXCEL_SERIAL_MAX;
-    const d = maybeExcel ? excelSerialToDate(value) : new Date(value);
-    return isNaN(d.getTime()) ? null : d;
-  }
-
-  if (typeof value !== "string") return null;
-  const s = value.trim();
-  if (!s) return null;
-
-  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/.exec(s);
-  if (isoMatch) {
-    const [, y, mo, d, h, mi, se] = isoMatch;
-    const dt = new Date(Date.UTC(
-      Number(y), Number(mo) - 1, Number(d),
-      Number(h ?? 0), Number(mi ?? 0), Number(se ?? 0)
-    ));
-    return isNaN(dt.getTime()) ? null : dt;
-  }
-
-  const dmy = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/.exec(s);
-  if (dmy) {
-    let [, d, mo, y] = dmy;
-    let day = Number(d);
-    let month = Number(mo);
-    let year = Number(y);
-    if (year < 100) year += year < 50 ? 2000 : 1900;
-    if (day > 12 && month <= 12) {
-      // unambiguously DD/MM
-    } else if (month > 12 && day <= 12) {
-      // looks like MM/DD/YYYY, swap
-      [day, month] = [month, day];
-    }
-    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-    const dt = new Date(Date.UTC(year, month - 1, day));
-    return isNaN(dt.getTime()) ? null : dt;
-  }
-
-  const native = new Date(s);
-  return isNaN(native.getTime()) ? null : native;
+/** Settings that apply to a whole processing run. */
+export interface ProcessingContext {
+  dateOutputFormat?: string;
+  /** Order for ambiguous dates when the column does not settle it. */
+  dateInputOrder?: DateOrder;
+  /** Order worked out per source column. */
+  dateOrders?: Record<string, DateOrder>;
+  /** Fixes the user made in the review step: field key -> value -> allowed value. */
+  valueMappings?: Record<string, Record<string, string>>;
 }
 
 function getDateOutputFormat(format?: unknown, fallback?: string): string {
@@ -484,7 +381,7 @@ function getDateOutputFormat(format?: unknown, fallback?: string): string {
     const v = (format as { output?: unknown }).output;
     if (typeof v === "string" && v) return v;
   }
-  return fallback || "dd/MM/yyyy";
+  return fallback || DEFAULT_DATE_FORMAT;
 }
 
 function getNumberDigits(format?: unknown): number | undefined {
@@ -495,50 +392,90 @@ function getNumberDigits(format?: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * Works out, per mapped date column, whether 03/04/2024 is day or month first.
+ * An explicit `dateInputOrder` always wins over what the column suggests.
+ */
+export const withInferredDateOrders = (
+  globals: ProcessingContext | undefined,
+  rows: Record<string, unknown>[],
+  fields: FieldConfig[],
+  pipeline: PipelineMappings | undefined
+): ProcessingContext => {
+  if (globals?.dateInputOrder) return globals;
+  const dateKeys = new Set(fields.filter((f) => f.type === "date").map((f) => f.key));
+  const dateOrders: Record<string, DateOrder> = {};
+  for (const m of pipeline?.fieldMappings ?? []) {
+    if (!dateKeys.has(m.target)) continue;
+    const order = inferDateOrder(columnValues(rows, m.source));
+    if (order) dateOrders[m.source] = order;
+  }
+  return { ...globals, dateOrders };
+};
+
+function* columnValues(rows: Record<string, unknown>[], source: string): Iterable<unknown> {
+  for (const r of rows) yield r[source];
+}
+
+/**
+ * Converts a cell to the type of its field. Blank cells become null. A value
+ * that cannot be converted is returned unchanged so validation reports it and
+ * the user sees what was in the file.
+ */
 export const transformValue = (
   value: unknown,
   fieldType: string,
   sourceFileType?: string,
   field?: { format?: unknown; enum?: string[] },
-  globals?: { dateOutputFormat?: string }
+  globals?: ProcessingContext,
+  dateOrder?: DateOrder
 ): unknown => {
-  if (value === null || value === undefined || value === "") {
-    return value;
-  }
+  if (isBlank(value)) return null;
 
   switch (fieldType) {
     case "string":
+    case "email":
       return String(value).trim();
     case "enum": {
       const s = String(value).trim();
-      if (!s) return s;
-      if (field?.enum && field.enum.length) {
-        const ci = field.enum.find((e) => e.toLowerCase() === s.toLowerCase());
-        return ci ?? s;
-      }
-      return s;
+      return field?.enum?.find((e) => e.toLowerCase() === s.toLowerCase()) ?? s;
     }
     case "number": {
-      const num = Number(value);
-      if (isNaN(num)) return value;
+      const num = parseNumber(value);
+      if (num === null) return value;
       const digits = getNumberDigits(field?.format);
-      return digits == null ? num : num.toFixed(digits);
+      return digits == null ? num : Number(num.toFixed(digits));
     }
-    case "boolean": {
-      const str = String(value).toLowerCase();
-      return str === "true" || str === "1" || str === "yes";
+    case "boolean":
+      return parseBoolean(value) ?? value;
+    case "phone": {
+      const s = String(value).trim();
+      return /\d/.test(s) ? s.replace(/[^0-9+\-() ]/g, "").trim() : s;
     }
-    case "phone":
-      return String(value).replace(/[^0-9+\-() ]/g, "").trim();
     case "date": {
-      const parsed = parseFlexibleDate(value, sourceFileType);
-      if (!parsed) return value;
-      const outFormat = getDateOutputFormat(field?.format, globals?.dateOutputFormat);
-      return formatDate(parsed, outFormat);
+      const parsed = parseFlexibleDate(value, sourceFileType, dateOrder ?? globals?.dateInputOrder);
+      return parsed ? formatDate(parsed, getDateOutputFormat(field?.format, globals?.dateOutputFormat)) : value;
     }
     default:
       return value;
   }
+};
+
+/**
+ * Converts what the user typed into a review cell. Dates are read in the
+ * format the grid shows them in, so editing 03/04/2024 never swaps the parts.
+ */
+export const coerceEditedValue = (
+  value: unknown,
+  field: FieldConfig,
+  globals?: ProcessingContext
+): unknown => {
+  if (field.type === "date" && typeof value === "string") {
+    const format = getDateOutputFormat(field.format, globals?.dateOutputFormat);
+    const shown = parseDateInFormat(value, format);
+    if (shown) return formatDate(shown, format);
+  }
+  return transformValue(value, field.type, undefined, field, globals);
 };
 
 /**
@@ -560,9 +497,21 @@ export function detectAllCapsField(samples: unknown[]): boolean {
   return total >= 5 && caps / total >= 0.7;
 }
 
+const applyValueMapping = (value: unknown, valueMappings?: Record<string, string>): unknown => {
+  if (!valueMappings || value == null) return value;
+  const key = String(value).trim();
+  if (key === "") return value;
+  if (hasOwn(valueMappings, key)) return valueMappings[key];
+  const lower = key.toLowerCase();
+  for (const k of Object.keys(valueMappings)) {
+    if (k.toLowerCase() === lower) return valueMappings[k];
+  }
+  return value;
+};
+
 /**
  * Process a batch of raw rows into DataRow[] using the given pipeline/mapping.
- * Shared by both sync and chunked processing paths.
+ * Every row has a key for every field; blank and unmapped fields are null.
  */
 export const processRowBatch = (
   rows: Record<string, unknown>[],
@@ -573,79 +522,40 @@ export const processRowBatch = (
   registry: TransformRegistry = defaultTransforms,
   validationRegistry?: ValidationRegistry,
   sourceFileType?: string,
-  globals?: { dateOutputFormat?: string }
+  globals?: ProcessingContext
 ): DataRow[] => {
   const fieldByKey = new Map<string, FieldConfig>();
   for (const f of fields) fieldByKey.set(f.key, f);
 
-  const applyValueMapping = (raw: unknown, valueMappings?: Record<string, string>): unknown => {
-    if (!valueMappings || raw == null) return raw;
-    const key = String(raw).trim();
-    if (key === "") return raw;
-    if (key in valueMappings) return valueMappings[key];
-    const lower = key.toLowerCase();
-    for (const k of Object.keys(valueMappings)) {
-      if (k.toLowerCase() === lower) return valueMappings[k];
-    }
-    return raw;
-  };
+  const mappings = (pipeline ? pipeline.fieldMappings ?? [] : mappingStateToFieldMappings(mappingState)).filter(
+    (m) => m.target && fieldByKey.has(m.target)
+  );
 
   return rows.map((row, offset) => {
     const index = startIndex + offset;
-    const processed: Record<string, unknown> = {};
-    const errors: ValidationError[] = [];
+    const data: Record<string, unknown> = {};
+    for (const f of fields) data[f.key] = null;
+    const mappedKeys = new Set<string>();
 
-    if (pipeline) {
-      for (const m of pipeline.fieldMappings || []) {
-        const { source, target, transform, valueMappings } = m;
-        if (!(source in row) || !target) continue;
-        const field = fieldByKey.get(target);
-        if (!field) continue;
-        let v: unknown = row[source];
-        v = applyValueMapping(v, valueMappings);
-        const tName = transform ?? field.defaultTransform;
-        v = applyNamedTransform(v, tName, registry);
-        const coerced = transformValue(v, field.type, sourceFileType, field, globals);
-        processed[target] = coerced;
-        const fieldErrors = validateFieldWithRegistry(coerced, field, index, processed, validationRegistry);
-        for (let i = 0; i < fieldErrors.length; i++) errors.push(fieldErrors[i]);
-      }
-    } else {
-      for (const [sourceColumn, targetField] of Object.entries(mappingState)) {
-        if (!targetField || row[sourceColumn] === undefined) continue;
-        const field = fieldByKey.get(targetField);
-        if (!field) continue;
-        let raw: unknown = row[sourceColumn];
-        const tName = field.defaultTransform;
-        raw = applyNamedTransform(raw, tName, registry);
-        const coerced = transformValue(raw, field.type, sourceFileType, field, globals);
-        processed[targetField] = coerced;
-        const fieldErrors = validateFieldWithRegistry(coerced, field, index, processed, validationRegistry);
-        for (let i = 0; i < fieldErrors.length; i++) errors.push(fieldErrors[i]);
-      }
+    for (const { source, target, transform, valueMappings } of mappings) {
+      if (!hasOwn(row, source)) continue;
+      const field = fieldByKey.get(target)!;
+      mappedKeys.add(target);
+      let v = applyValueMapping(row[source], valueMappings);
+      v = applyNamedTransform(v, transform === undefined ? field.defaultTransform : transform, registry);
+      v = transformValue(v, field.type, sourceFileType, field, globals, globals?.dateOrders?.[source]);
+      data[target] = applyValueMapping(v, globals?.valueMappings?.[target]);
     }
 
-    // Required targets with no source column: exactly one clear error per row
-    // and per field. Mapped-but-empty values are reported above by
-    // validateFieldWithRegistry ("X is required"), never twice.
-    for (const f of fields) {
-      if (f.required && !(f.key in processed)) {
-        errors.push({
-          row: index,
-          field: f.key,
-          message: unmappedRequiredMessage(f),
-          severity: "error",
-        });
-      }
-    }
-
-    return {
-      id: `row-${index}`,
-      data: processed,
-      errors,
-      isValid: errors.filter((e) => e.severity === "error").length === 0,
-    };
+    const errors = validateRow(data, fields, index, mappedKeys, validationRegistry, globals);
+    return { id: `row-${index}`, data, errors, isValid: !hasBlockingError(errors) };
   });
+};
+
+/** Index of the row in the imported data. Stays the same when other rows are deleted. */
+export const sourceRowIndex = (row: DataRow, fallback: number): number => {
+  const m = /(\d+)$/.exec(row.id);
+  return m ? Number(m[1]) : fallback;
 };
 
 /**
@@ -664,7 +574,7 @@ export const applyUniquenessChecks = (rows: DataRow[], fields: FieldConfig[]): D
 
     for (let idx = 0; idx < result.length; idx++) {
       const val = result[idx].data[f.key];
-      if (val === undefined || val === null || val === "") continue;
+      if (isBlank(val)) continue;
       const key = String(val);
       if (seen.has(key)) {
         const first = seen.get(key)!;
@@ -672,10 +582,11 @@ export const applyUniquenessChecks = (rows: DataRow[], fields: FieldConfig[]): D
           if (flagged.has(rowIdx)) return;
           flagged.add(rowIdx);
           const error: ValidationError = {
-            row: rowIdx,
+            row: sourceRowIndex(result[rowIdx], rowIdx),
             field: f.key,
-            message: `${f.label} must be unique. Duplicate value '${key}' found`,
+            message: `${labelOf(f)} must be unique. Duplicate value '${key}' found`,
             severity: "error",
+            code: "unique",
           };
           result[rowIdx] = {
             ...result[rowIdx],
@@ -721,117 +632,79 @@ const calculateSimilarity = (str1: string, str2: string): number => {
   return 1 - prevRow[str1.length] / maxLength;
 };
 
-function computeMappingSync(
-  importedHeaders: string[],
-  fields: FieldConfig[],
-  confidenceThreshold: number,
-): Record<string, string | null> {
-  const fieldLower = fields.map((f) => ({
-    key: f.key,
-    label: f.label.toLowerCase(),
-    keyLower: f.key.toLowerCase(),
-  }));
+const normalizeName = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
-  const headerCandidates = importedHeaders.map((header) => {
-    const headerLower = header.toLowerCase();
-    const candidates = fieldLower
-      .map((f) => {
-        const labelConf = calculateSimilarity(headerLower, f.label);
-        const keyConf = calculateSimilarity(headerLower, f.keyLower);
-        return { key: f.key, confidence: Math.max(labelConf, keyConf) };
-      })
-      .filter((c) => c.confidence > confidenceThreshold)
-      .sort((a, b) => b.confidence - a.confidence);
-    const best = candidates[0]?.confidence || 0;
-    return { header, candidates, best };
-  });
-
-  headerCandidates.sort((a, b) => b.best - a.best);
-
-  const usedTargets = new Set<string>();
-  const mapping: Record<string, string | null> = {};
-
-  for (const item of headerCandidates) {
-    const pick = item.candidates.find((c) => !usedTargets.has(c.key));
-    if (pick) {
-      mapping[item.header] = pick.key;
-      usedTargets.add(pick.key);
-    } else {
-      mapping[item.header] = null;
-    }
-  }
-
-  return mapping;
+interface HeaderCandidates {
+  header: string;
+  candidates: { key: string; confidence: number }[];
+  best: number;
 }
 
-const AUTO_MAP_YIELD_THRESHOLD = 80;
+function createHeaderMatcher(fields: FieldConfig[], threshold: number) {
+  const targets = fields.map((f) => {
+    const names = [...new Set([labelOf(f), f.key])];
+    return { key: f.key, names: names.map((n) => ({ raw: n.toLowerCase(), norm: normalizeName(n) })) };
+  });
+  return (header: string): HeaderCandidates => {
+    const raw = header.trim().toLowerCase();
+    const norm = normalizeName(header);
+    if (!raw) return { header, candidates: [], best: 0 };
+    const candidates = targets
+      .map((t) => {
+        let confidence = 0;
+        for (const n of t.names) {
+          // First name, first_name and FirstName are the same name.
+          const c = norm && norm === n.norm
+            ? 1
+            : Math.max(calculateSimilarity(raw, n.raw), norm ? calculateSimilarity(norm, n.norm) : 0);
+          if (c > confidence) confidence = c;
+        }
+        return { key: t.key, confidence };
+      })
+      .filter((c) => c.confidence > threshold || c.confidence === 1)
+      .sort((x, y) => y.confidence - x.confidence);
+    return { header, candidates, best: candidates[0]?.confidence ?? 0 };
+  };
+}
+
+/** Best matches pick first; no field is ever assigned twice. */
+function assignTargets(items: HeaderCandidates[]): Record<string, string | null> {
+  const used = new Set<string>();
+  const mapping: Record<string, string | null> = {};
+  for (const item of [...items].sort((x, y) => y.best - x.best)) {
+    const pick = item.candidates.find((c) => !used.has(c.key));
+    mapping[item.header] = pick ? pick.key : null;
+    if (pick) used.add(pick.key);
+  }
+  return mapping;
+}
 
 export const generateAutoMapping = (
   importedHeaders: string[],
   fields: FieldConfig[],
   confidenceThreshold: number = 0.7
-): Record<string, string | null> => {
-  return computeMappingSync(importedHeaders, fields, confidenceThreshold);
-};
+): Record<string, string | null> =>
+  assignTargets(importedHeaders.map(createHeaderMatcher(fields, confidenceThreshold)));
 
+const AUTO_MAP_YIELD_THRESHOLD = 80 * 80;
+
+/** Same result as generateAutoMapping, but lets the browser breathe on very wide files. */
 export const generateAutoMappingAsync = async (
   importedHeaders: string[],
   fields: FieldConfig[],
   confidenceThreshold: number = 0.7
 ): Promise<Record<string, string | null>> => {
-  if (importedHeaders.length * fields.length < AUTO_MAP_YIELD_THRESHOLD * AUTO_MAP_YIELD_THRESHOLD) {
-    return computeMappingSync(importedHeaders, fields, confidenceThreshold);
+  if (importedHeaders.length * fields.length < AUTO_MAP_YIELD_THRESHOLD) {
+    return generateAutoMapping(importedHeaders, fields, confidenceThreshold);
   }
-
-  const fieldLower = fields.map((f) => ({
-    key: f.key,
-    label: f.label.toLowerCase(),
-    keyLower: f.key.toLowerCase(),
-  }));
-
-  type Candidate = { key: string; confidence: number };
-  const headerCandidates: { header: string; candidates: Candidate[]; best: number }[] = [];
-
-  const BATCH = 50;
-  for (let start = 0; start < importedHeaders.length; start += BATCH) {
-    const end = Math.min(importedHeaders.length, start + BATCH);
-    for (let h = start; h < end; h++) {
-      const header = importedHeaders[h];
-      const headerLower = header.toLowerCase();
-      const candidates = fieldLower
-        .map((f) => {
-          const labelConf = calculateSimilarity(headerLower, f.label);
-          const keyConf = calculateSimilarity(headerLower, f.keyLower);
-          return { key: f.key, confidence: Math.max(labelConf, keyConf) };
-        })
-        .filter((c) => c.confidence > confidenceThreshold)
-        .sort((a, b) => b.confidence - a.confidence);
-      const best = candidates[0]?.confidence || 0;
-      headerCandidates.push({ header, candidates, best });
-    }
-    if (end < importedHeaders.length) {
-      await new Promise<void>((r) => setTimeout(r, 0));
-    }
+  const match = createHeaderMatcher(fields, confidenceThreshold);
+  const items: HeaderCandidates[] = [];
+  for (let i = 0; i < importedHeaders.length; i++) {
+    items.push(match(importedHeaders[i]));
+    if (i % 50 === 49) await new Promise<void>((r) => setTimeout(r, 0));
   }
-
-  headerCandidates.sort((a, b) => b.best - a.best);
-
-  const usedTargets = new Set<string>();
-  const mapping: Record<string, string | null> = {};
-
-  for (const item of headerCandidates) {
-    const pick = item.candidates.find((c) => !usedTargets.has(c.key));
-    if (pick) {
-      mapping[item.header] = pick.key;
-      usedTargets.add(pick.key);
-    } else {
-      mapping[item.header] = null;
-    }
-  }
-
-  return mapping;
+  return assignTargets(items);
 };
-
 
 // ─────────────────────────────────────────────────────────────────────
 // AI column mapping (aiColumnSuggestEndpoint) helpers
@@ -880,13 +753,15 @@ export const collectHeaderSamples = (
  * replace a wrong local match, or (target null) remove one. Below the
  * threshold, or for headers the AI did not mention, the local match is kept
  * as long as its target is still free. No target is ever assigned twice.
+ * Columns the user mapped by hand keep their mapping whatever the AI says.
  */
 export const applyAiColumnMappings = (
   headers: string[],
   localMapping: Record<string, string | null>,
   suggestions: AiColumnSuggestion[],
   fieldKeys: Set<string>,
-  threshold: number = AI_COLUMN_CONFIDENCE_THRESHOLD
+  threshold: number = AI_COLUMN_CONFIDENCE_THRESHOLD,
+  userEdited: ReadonlySet<string> = new Set()
 ): Record<string, string | null> => {
   const bySource = new Map<string, AiColumnSuggestion>();
   for (const s of suggestions) {
@@ -898,8 +773,15 @@ export const applyAiColumnMappings = (
   const result: Record<string, string | null> = {};
   const fallback: string[] = [];
 
+  for (const header of headers) {
+    if (!userEdited.has(header)) continue;
+    result[header] = localMapping[header] ?? null;
+    if (result[header]) used.add(result[header]);
+  }
+
   // Pass 1: confident AI decisions win and reserve their targets.
   for (const header of headers) {
+    if (userEdited.has(header)) continue;
     const ai = bySource.get(header);
     const conf = ai && typeof ai.confidence === "number" && Number.isFinite(ai.confidence) ? ai.confidence : 0;
     if (ai && conf >= threshold) {

@@ -1,0 +1,49 @@
+# Changelog
+
+This package follows [semantic versioning](https://semver.org).
+
+## 1.0.0
+
+The first stable release. The data you receive is now predictable, the importer no longer affects the page around it, and every step was rebuilt and tested.
+
+### Upgrading from 0.x
+
+Check these before you upgrade. They change what your code receives.
+
+- **Rows with errors can no longer be submitted by default.** The user has to fix or delete them. To get the old behavior set `processing.allowInvalidRows: true` and check `row.isValid`.
+- **Dates are `yyyy-MM-dd` strings.** 0.1.11 returned a full timestamp such as `2024-01-15T00:00:00.000Z`. Use `processing.dateOutputFormat` or a field's `format.output` for another format.
+- **Blank cells are `null`,** and every row has every field, including fields the file had no column for. Before, they could be `""`, `undefined` or missing.
+- **Values that cannot be read are kept and reported.** A boolean such as "maybe" used to become `false`. It now stays "maybe" and the row has an error.
+- **`format.digits` returns a number.** It used to return text.
+- **`FilefeedSheet.onSubmit` is called once with all rows** unless you set `processing.chunkSize`.
+- **Names in capitals are no longer changed automatically.** Set `defaultTransform: "capitalize"` on the field if you want it.
+- **The last row is always kept.** Removing a row of instructions is now opt-in: `processing.autoDetectMetadataRow: true`.
+- **`onRecordHook` errors are shown to the user** and stop the submit instead of being ignored.
+- **TypeScript 5.0 or later** is needed for the types. Optional fields are typed `T | null`.
+- The importer no longer reads the Mantine theme of the page around it. Use the `--ff-*` CSS variables to change its colors.
+
+### Added
+
+- `.tsv` and `.txt` files.
+- `phone` and `enum` field types, with suggestions for values that are not allowed.
+- `FilefeedSheet` accepts `processing`, `transformRegistry`, `validationRegistry`, `events` and saved `pipelineMappings`.
+- `onSubmit` and `onWorkbookComplete` can return a promise. If it rejects, the user sees why and keeps their data.
+- A failed batch is retried once. Submitting again continues from the batch that failed.
+- `aiColumnSuggestEndpoint` and `aiSuggestEndpoint`, to add your own AI suggestions for columns and values.
+- `processing.dateInputOrder`, `dateOutputFormat`, `skipRows`, `allowInvalidRows` and `allowUnmappedRequired`.
+- Pasting a block of cells from a spreadsheet into manual entry.
+- `code` on every validation error, and `hasData()` on the workbook ref.
+- Dark theme on every step, layouts for phones, keyboard and screen reader support.
+
+### Fixed
+
+- Styles, colors and the color scheme no longer leak into the host page, including pages that use another version of Mantine.
+- Text in UTF-8, UTF-16, Windows-1250 and Windows-1252 files is read correctly.
+- The delimiter of small two-column files is detected.
+- Dates in Excel files are read whatever field they are mapped to, including files made with the 1904 date system. IDs formatted as `00042` keep their zeros.
+- Columns with a repeated or missing header are kept.
+- Day and month are read in the same order for a whole column.
+- `unique`, `min`, `max` and custom rules are checked again after every edit.
+- Files with 100,000 rows can be scrolled and edited without freezing the page.
+- Works in React Strict Mode, React 19 and with server rendering.
+- No known vulnerabilities in the dependencies. The Excel reader is only downloaded when a user picks an Excel file.

@@ -1,0 +1,286 @@
+import React, { createRef, StrictMode } from "react";
+import { describe, it, expect, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import FilefeedWorkbook from "./FilefeedWorkbook";
+import type { CreateWorkbookConfig, FieldConfig, FilefeedEvents, FilefeedWorkbookRef, ProcessingOptions } from "../types";
+
+const FIELDS: FieldConfig[] = [
+  { key: "name", label: "Name", type: "string", required: true },
+  { key: "email", label: "Email", type: "email", unique: true },
+  { key: "status", label: "Status", type: "enum", enum: ["Active", "Inactive"] },
+];
+const config = (processing: ProcessingOptions = {}, rest: Partial<CreateWorkbookConfig> = {}): CreateWorkbookConfig => ({
+  name: "People",
+  sheets: [{ name: "People", slug: "people", fields: FIELDS }],
+  processing,
+  ...rest,
+});
+const GOOD = "Name,Email,Status\nAnn,ann@x.com,Active\nBob,bob@x.com,Inactive\nCid,cid@x.com,Active\n";
+const BAD = "Name,Email,Status\nAnn,ann@x.com,Active\n,bob@x.com,actve\nCid,nope,Active\n";
+
+function drop(text: string, name = "people.csv") {
+  fireEvent.drop(screen.getByLabelText("File drop zone"), { dataTransfer: { files: [new File([text], name)] } });
+}
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const enabled = (name: string | RegExp) =>
+  waitFor(() => {
+    const b = button(name) as HTMLButtonElement;
+    expect(b.disabled).toBe(false);
+    return b;
+  });
+const user = () => userEvent.setup({ delay: null });
+
+async function toReview(text: string) {
+  drop(text);
+  fireEvent.click(await enabled(/continue/i));
+  await screen.findByText("Review and fix");
+}
+const setup = (events: FilefeedEvents = {}, c = config()) => render(<FilefeedWorkbook config={c} events={events} />);
+const data = (mock: ReturnType<typeof vi.fn>, call = 0) => mock.mock.calls[call][0].map((r: { data: unknown }) => r.data);
+
+describe("FilefeedWorkbook", () => {
+  it("imports, maps, reviews and submits a file", async () => {
+    const onWorkbookComplete = vi.fn();
+    const steps: string[] = [];
+    const order: string[] = [];
+    setup({
+      onWorkbookComplete: (rows) => { order.push("complete"); onWorkbookComplete(rows); },
+      onStepChange: (s) => steps.push(s),
+      onSubmitStart: () => order.push("start"),
+      onSubmitComplete: () => order.push("end"),
+      onValidationComplete: (e) => order.push(`validated ${e.length}`),
+    });
+    await toReview(GOOD);
+    fireEvent.click(await enabled("Submit 3 rows"));
+    await screen.findByText("3 rows submitted.");
+    expect(data(onWorkbookComplete)[1]).toEqual({ name: "Bob", email: "bob@x.com", status: "Inactive" });
+    expect(order).toEqual(["validated 0", "start", "complete", "end"]);
+    expect(steps).toEqual(["import", "mapping", "review", "import"]);
+  });
+
+  it("works in Strict Mode", async () => {
+    const onWorkbookComplete = vi.fn();
+    render(<StrictMode><FilefeedWorkbook config={config()} events={{ onWorkbookComplete }} /></StrictMode>);
+    await toReview(GOOD);
+    fireEvent.click(await enabled("Submit 3 rows"));
+    await waitFor(() => expect(onWorkbookComplete).toHaveBeenCalledTimes(1));
+  });
+
+  it("blocks submit until rows with errors are fixed or deleted", async () => {
+    const onWorkbookComplete = vi.fn();
+    setup({ onWorkbookComplete });
+    await toReview(BAD);
+    expect((button("Submit 3 rows") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/2 rows have errors/)).toBeTruthy();
+    fireEvent.click(button("Delete 2 rows with errors"));
+    fireEvent.click(await enabled("Submit 1 row"));
+    await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "Ann", email: "ann@x.com", status: "Active" }]));
+  });
+
+  it("lets errors through when allowInvalidRows is set", async () => {
+    const onWorkbookComplete = vi.fn();
+    setup({ onWorkbookComplete }, config({ allowInvalidRows: true }));
+    await toReview(BAD);
+    fireEvent.click(await enabled("Submit 3 rows"));
+    await waitFor(() => expect(onWorkbookComplete).toHaveBeenCalled());
+    expect(onWorkbookComplete.mock.calls[0][0].map((r: { isValid: boolean }) => r.isValid)).toEqual([true, false, false]);
+  });
+
+  it("applies suggested values in one click", async () => {
+    const onWorkbookComplete = vi.fn();
+    setup({ onWorkbookComplete });
+    await toReview("Name,Email,Status\nAnn,a@x.com,Inactve\nBob,b@x.com,Inactiv\nCid,c@x.com,ACTIVE\n");
+    fireEvent.click(await enabled(/^Apply 2 suggestions$/));
+    fireEvent.click(await enabled("Submit 3 rows"));
+    await waitFor(() => expect(data(onWorkbookComplete).map((r: { status: string }) => r.status)).toEqual(["Inactive", "Inactive", "Active"]));
+  });
+
+  it("keeps the data and says why when submitting fails", async () => {
+    const onError = vi.fn();
+    const onWorkbookComplete = vi.fn().mockRejectedValueOnce(new Error("Server is down.")).mockResolvedValueOnce(undefined);
+    setup({ onError, onWorkbookComplete });
+    await toReview(GOOD);
+    fireEvent.click(await enabled("Submit 3 rows"));
+    await screen.findByText("Server is down.");
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ type: "submit", message: "Server is down." }));
+    fireEvent.click(await enabled("Submit 3 rows"));
+    await screen.findByText("3 rows submitted.");
+  });
+
+  it("does not submit twice while the first submit is running", async () => {
+    let finish = () => {};
+    const onWorkbookComplete = vi.fn(() => new Promise<void>((r) => { finish = r; }));
+    setup({ onWorkbookComplete });
+    await toReview(GOOD);
+    const submit = await enabled("Submit 3 rows");
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    expect(onWorkbookComplete).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    await screen.findByText("3 rows submitted.");
+  });
+
+  it("sends batches, retries once and continues where it stopped", async () => {
+    let broken = true;
+    const sent: number[] = [];
+    const onSubmitChunk = vi.fn(async ({ chunkIndex }: { chunkIndex: number }) => {
+      if (chunkIndex === 1 && broken) throw new Error("Timeout.");
+      sent.push(chunkIndex);
+    });
+    setup({ onSubmitChunk }, config({ chunkSize: 1 }));
+    await toReview(GOOD);
+    fireEvent.click(await enabled("Submit 3 rows"));
+    await screen.findByText("Timeout. 1 of 3 parts were sent. Submit again to continue.");
+    expect(onSubmitChunk).toHaveBeenCalledTimes(3);
+    broken = false;
+    fireEvent.click(await enabled("Submit 3 rows"));
+    await screen.findByText("3 rows submitted.");
+    expect(sent).toEqual([0, 1, 2]);
+  });
+
+  it("explains files it cannot use and still accepts the next one", async () => {
+    const onError = vi.fn();
+    setup({ onError }, config({ maxRows: 3, maxFileSize: 1000 }));
+    drop("x", "photo.png");
+    await screen.findByText(/"photo.png" is not a supported file/);
+    drop("");
+    await screen.findByText("The file is empty.");
+    drop("x".repeat(1001));
+    await screen.findByText(/The limit is/);
+    expect(onError).toHaveBeenCalledTimes(3);
+    drop(GOOD);
+    await enabled(/continue/i);
+    expect(screen.queryByText(/The limit is/)).toBeNull();
+  });
+
+  it("requires required fields to be mapped unless told otherwise", async () => {
+    const file = "Mail,Status\na@x.com,Active\n";
+    const { unmount } = setup();
+    drop(file);
+    await waitFor(() => expect((button(/continue/i) as HTMLButtonElement).disabled).toBe(true));
+    unmount();
+    setup({}, config({ allowUnmappedRequired: true }));
+    drop(file);
+    await enabled(/continue/i);
+  });
+
+  it("does not lose the import when the host passes a new but equal config", async () => {
+    const { rerender } = render(<FilefeedWorkbook config={config()} />);
+    await toReview(GOOD);
+    rerender(<FilefeedWorkbook config={config()} />);
+    expect(screen.getByText("Review and fix")).toBeTruthy();
+    expect(button("Submit 3 rows")).toBeTruthy();
+  });
+
+  it("restores a saved mapping", async () => {
+    const onWorkbookComplete = vi.fn();
+    const pipelineMappings = { fieldMappings: [{ source: "X1", target: "name", transform: "toUpperCase" }, { source: "X2", target: "email" }] };
+    const c = config();
+    c.sheets[0] = { ...c.sheets[0], pipelineMappings };
+    setup({ onWorkbookComplete }, c);
+    await toReview("X1,X2\nann,a@x.com\n");
+    fireEvent.click(await enabled("Submit 1 row"));
+    await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "ANN", email: "a@x.com", status: null }]));
+  });
+
+  it("resets through the ref", async () => {
+    const ref = createRef<FilefeedWorkbookRef>();
+    const onReset = vi.fn();
+    render(<FilefeedWorkbook ref={ref} config={config()} events={{ onReset }} />);
+    expect(ref.current!.hasData()).toBe(false);
+    await toReview(GOOD);
+    expect(ref.current!.hasData()).toBe(true);
+    act(() => ref.current!.reset());
+    expect(screen.getByText("Drop your file here")).toBeTruthy();
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(ref.current!.hasData()).toBe(false);
+  });
+
+  it("keeps two importers on one page apart", async () => {
+    render(<><FilefeedWorkbook config={config()} /><FilefeedWorkbook config={config()} /></>);
+    const zones = screen.getAllByLabelText("File drop zone");
+    fireEvent.drop(zones[0], { dataTransfer: { files: [new File([GOOD], "a.csv")] } });
+    await enabled(/continue/i);
+    expect(screen.getAllByLabelText("File drop zone")).toHaveLength(1);
+  });
+
+  describe("AI", () => {
+    const reply = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+
+    it("fills columns the local matching missed", async () => {
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        reply({ mappings: [{ source: "Qx", target: "name", confidence: 0.95 }] })
+      );
+      const states: boolean[] = [];
+      const onWorkbookComplete = vi.fn();
+      setup({ onAiMappingStateChange: (p) => states.push(p), onWorkbookComplete }, config({}, { aiColumnSuggestEndpoint: "/ai" }));
+      await toReview("Qx,Email\nAnn,a@x.com\n");
+      const body = JSON.parse(String(fetchMock.mock.calls[0][1]!.body));
+      expect(body).toMatchObject({ headers: ["Qx", "Email"], localMappings: { Email: "email" }, samples: { Qx: ["Ann"] } });
+      expect(states).toEqual([true, false]);
+      fireEvent.click(await enabled("Submit 1 row"));
+      await waitFor(() => expect(data(onWorkbookComplete)[0].name).toBe("Ann"));
+    });
+
+    it("carries on without it when the endpoint fails", async () => {
+      vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      setup({}, config({}, { aiColumnSuggestEndpoint: "/ai", aiSuggestEndpoint: "/ai" }));
+      await toReview(BAD);
+      expect(button("Submit 3 rows")).toBeTruthy();
+    });
+
+    it("offers suggested values in Strict Mode, and only allowed ones", async () => {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+        if (init?.signal?.aborted) throw new Error("aborted");
+        return reply({ results: [{ fieldKey: "status", mappings: [
+          { source: "works here", target: "Active", confidence: 0.97 }, { source: "gone", target: "Left", confidence: 0.99 },
+        ] }] });
+      });
+      render(<StrictMode><FilefeedWorkbook config={config({}, { aiSuggestEndpoint: "/ai" })} /></StrictMode>);
+      await toReview("Name,Email,Status\nAnn,a@x.com,works here\nBob,b@x.com,gone\n");
+      fireEvent.click(await enabled("Apply 1 suggestion"));
+      expect(await screen.findByText(/1 value is not allowed/)).toBeTruthy();
+    });
+  });
+
+  describe("manual entry", () => {
+    const cell = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+
+    it("validates and submits typed rows with the same rules as a file", async () => {
+      const onWorkbookComplete = vi.fn();
+      setup({ onWorkbookComplete });
+      const u = user();
+      await u.click(button("Enter manually"));
+      await u.type(cell("Email, row 1"), "ann@x.com");
+      await u.click(cell("Email, row 2"));
+      expect(cell("Name, row 1").getAttribute("aria-invalid")).toBe("true");
+      expect((button("Submit 1 row") as HTMLButtonElement).disabled).toBe(true);
+      await u.type(cell("Name, row 1"), " Ann ");
+      await u.selectOptions(cell("Status, row 1"), "Active");
+      await u.click(await enabled("Submit 1 row"));
+      await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "Ann", email: "ann@x.com", status: "Active" }]));
+    });
+
+    it("takes a block of cells copied from a spreadsheet", async () => {
+      setup();
+      fireEvent.click(button("Enter manually"));
+      fireEvent.paste(cell("Name, row 1"), {
+        clipboardData: { getData: () => "Ann\ta@x.com\tactive\r\nBob\tb@x.com\tInactive\r\nCid\ta@x.com\tActive\r\n" },
+      });
+      expect(cell("Status, row 1").value).toBe("Active");
+      expect(cell("Name, row 3").value).toBe("Cid");
+      expect(cell("Email, row 3").getAttribute("aria-invalid")).toBe("true");
+    });
+
+    it("adds rows as they are needed", async () => {
+      setup();
+      fireEvent.click(button("Enter manually"));
+      const grid = screen.getByRole("table", { name: "Manual entry" });
+      const before = within(grid).getAllByRole("row").length;
+      fireEvent.change(cell(`Name, row ${before - 1}`), { target: { value: "x" } });
+      expect(within(grid).getAllByRole("row").length).toBeGreaterThan(before);
+    });
+  });
+});

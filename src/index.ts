@@ -1,7 +1,9 @@
 // Main SDK exports
 export { default as FilefeedWorkbook } from "./components/FilefeedWorkbook";
 export { FilefeedSheet } from "./components/FilefeedSheet";
+export type { FilefeedSheetProps } from "./components/FilefeedSheet";
 export { ValueMappingStep } from "./components/ValueMappingStep";
+export type { ValueMappingStepProps } from "./components/ValueMappingStep";
 export { useFilefeed } from "./hooks/useFilefeed";
 export { FilefeedProvider } from "./provider/FilefeedProvider";
 export { destroyPortal, resetGlobalPortal } from "./provider/globalPortal";
@@ -39,6 +41,8 @@ export type {
   ImportedData,
   MappingState,
   ValidationError,
+  ValidationCode,
+  FilefeedError,
   DataRow,
   WorkbookState,
   FilefeedEvents,

@@ -1,30 +1,16 @@
 "use client";
 
 import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
-import {
-  Card,
-  Text,
-  Group,
-  Button,
-  Divider,
-  Table,
-  Popover,
-  Stack,
-  Select,
-  Checkbox,
-  Badge,
-  Box,
-  ScrollArea,
-  Loader,
-} from "@mantine/core";
+import { Box, Button, Checkbox, Divider, Group, Loader, Popover, Select, Stack, Text, VisuallyHidden } from "@mantine/core";
 import { IconTrash, IconSparkles, IconAlertTriangle, IconChevronDown } from "@tabler/icons-react";
 import { useStore } from "zustand";
 import type { StoreApi } from "zustand/vanilla";
 import { ReviewFilterBar } from "./ReviewFilterBar";
+import { CellError, SelectArrow, inputModeFor, optionsFor } from "./ImportStep";
+import type { RowFilter } from "../hooks/useManualEntry";
 import type { WorkbookStore } from "../stores/workbookStore";
 import type { SheetConfig, FieldConfig, DataRow } from "../types";
-import { LAYOUT, PROCESSING, Z_INDEX } from "../constants";
-import { headerCellBase, outlineBtnStyles } from "./sharedStyles";
+import { LAYOUT, Z_INDEX } from "../constants";
 import {
   extractInvalidEnumValuesFromProcessed,
   suggestValueMapping,
@@ -32,40 +18,11 @@ import {
   type ValueMappingSuggestion,
 } from "../utils/valueMapping";
 
-// ── Static styles ────────────────────────────────────────────────────
-
-const headerCellStyle: React.CSSProperties = {
-  ...headerCellBase,
-  color: "var(--ff-text, var(--mantine-color-gray-8))",
-  position: "sticky",
-  top: 0,
-  zIndex: 1,
-};
-
-const actionsHeaderStyle: React.CSSProperties = {
-  ...headerCellStyle,
-  borderRight: undefined,
-  width: LAYOUT.ACTIONS_COLUMN_WIDTH,
-};
-
-const deleteInvalidBtnStyles = {
-  root: {
-    backgroundColor: "var(--ff-bg-surface, white)",
-    borderColor: "var(--mantine-color-red-6)",
-    color: "var(--mantine-color-red-6)",
-    "&:hover": { backgroundColor: "var(--mantine-color-red-0)" },
-    "&:disabled": {
-      borderColor: "var(--mantine-color-gray-4)",
-      color: "var(--mantine-color-gray-6)",
-    },
-  },
-} as const;
-
-const spacerCellStyle: React.CSSProperties = {
-  padding: 0,
-  border: "none",
-  background: "transparent",
-};
+const LINE = "1px solid var(--ff-border)";
+const ROW_H = LAYOUT.REVIEW_ROW_HEIGHT;
+const AI_TIMEOUT_MS = 20_000;
+/** Local and AI suggestions below this are only offered one by one. */
+const BULK_CONFIDENCE = 0.85;
 
 // Select must render its dropdown inside the popover's own DOM tree —
 // otherwise Mantine Popover's closeOnClickOutside fires when the user clicks
@@ -80,10 +37,11 @@ interface EnumCellPopoverProps {
   rawValue: string;
   occurrences: number;
   suggestion: ValueMappingSuggestion | null;
+  disabled?: boolean;
   onApply: (target: string, applyToAll: boolean) => void;
 }
 
-function EnumCellPopover({ field, rawValue, occurrences, suggestion, onApply }: EnumCellPopoverProps) {
+function EnumCellPopover({ field, rawValue, occurrences, suggestion, disabled, onApply }: EnumCellPopoverProps) {
   const [opened, setOpened] = useState(false);
   const [selected, setSelected] = useState<string | null>(suggestion?.target ?? null);
   const [applyToAll, setApplyToAll] = useState(occurrences > 1);
@@ -106,10 +64,6 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, onApply }: 
     setOpened(false);
   };
 
-  const confidencePct = suggestion?.confidence ? Math.round(suggestion.confidence * 100) : 0;
-  const confidenceTone =
-    confidencePct >= 90 ? "teal" : confidencePct >= 75 ? "yellow" : confidencePct > 0 ? "orange" : "red";
-
   return (
     <Popover
       opened={opened}
@@ -124,22 +78,19 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, onApply }: 
       <Popover.Target>
         <button
           type="button"
+          className="ff-cell"
+          disabled={disabled}
+          aria-label={`${field.label}: ${rawValue} is not an allowed value. Choose a replacement.`}
           onClick={() => setOpened((o) => !o)}
           style={{
-            width: "100%",
-            height: "100%",
-            background: "transparent",
-            border: "none",
-            padding: "0 10px",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             cursor: "pointer",
-            fontSize: 12,
-            color: "var(--mantine-color-red-7)",
+            color: "var(--ff-warning)",
             fontWeight: 500,
           }}
-          title={`${rawValue} — not in target enum (${field.enum?.join(", ")})`}
+          title={`Allowed values: ${field.enum?.join(", ")}`}
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, overflow: "hidden" }}>
             <IconAlertTriangle size={12} />
@@ -148,30 +99,26 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, onApply }: 
           <IconChevronDown size={12} style={{ flexShrink: 0, opacity: 0.6 }} />
         </button>
       </Popover.Target>
-      <Popover.Dropdown p="md">
+      <Popover.Dropdown p="md" className="ff-dropdown">
         <Stack gap="sm">
           <Box>
-            <Text size="xs" c="dimmed" fw={600} tt="uppercase" style={{ letterSpacing: "0.06em" }}>
+            <Text size="xs" c="var(--ff-text-muted)">
               {field.label}
             </Text>
             <Group gap={6} mt={4} wrap="nowrap">
               <Text size="sm" fw={600} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {rawValue}
               </Text>
-              {suggestion?.target && (
-                <Badge size="xs" color={confidenceTone} variant="light">
-                  {confidencePct}% suggested
-                </Badge>
-              )}
             </Group>
           </Box>
 
           <Select
-            label="Map to"
+            label="Replace with"
             value={selected}
             onChange={setSelected}
             data={enumOptions}
-            placeholder="Select target"
+            placeholder="Choose a value"
+            classNames={{ input: "ff-input", dropdown: "ff-dropdown" }}
             comboboxProps={popoverComboboxProps}
             size="sm"
             allowDeselect={false}
@@ -179,7 +126,7 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, onApply }: 
 
           {occurrences > 1 && (
             <Checkbox
-              label={`Apply to all ${occurrences} '${rawValue}' rows`}
+              label={`Replace in all ${occurrences.toLocaleString("en-US")} rows with this value`}
               checked={applyToAll}
               onChange={(e) => setApplyToAll(e.currentTarget.checked)}
               size="sm"
@@ -187,10 +134,10 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, onApply }: 
           )}
 
           <Group justify="flex-end" gap="xs">
-            <Button size="xs" variant="default" onClick={() => setOpened(false)}>
+            <Button size="xs" className="ff-btn-secondary" onClick={() => setOpened(false)}>
               Cancel
             </Button>
-            <Button size="xs" color="dark" onClick={handleApply} disabled={!selected}>
+            <Button size="xs" className="ff-btn-primary" onClick={handleApply} disabled={!selected}>
               Apply
             </Button>
           </Group>
@@ -200,218 +147,211 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, onApply }: 
   );
 }
 
-// ── Memoized Row ─────────────────────────────────────────────────────
+// ── Cells ────────────────────────────────────────────────────────────
+
+interface TextCellProps {
+  field: FieldConfig;
+  rowId: string;
+  value: string;
+  error?: string;
+  readOnly: boolean;
+  onCommit: (rowId: string, fieldKey: string, value: string) => void;
+}
+
+/**
+ * Keeps typing local and saves on blur or Enter. Validation of a large file
+ * then runs once per edit instead of once per keystroke, and a half-typed date
+ * or number is never converted.
+ */
+function TextCell({ field, rowId, value, error, readOnly, onCommit }: TextCellProps) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const draftRef = useRef<string | null>(null);
+  const update = (next: string | null) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
+  const commit = useCallback(() => {
+    const next = draftRef.current;
+    if (next === null) return;
+    draftRef.current = null;
+    setDraft(null);
+    onCommit(rowId, field.key, next);
+  }, [onCommit, rowId, field.key]);
+
+  // The row can scroll out of the rendered window while it is being edited.
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(() => () => commitRef.current(), []);
+
+  return (
+    <>
+      <input
+        type="text"
+        className="ff-cell"
+        inputMode={inputModeFor(field)}
+        value={draft ?? value}
+        readOnly={readOnly}
+        aria-label={field.label}
+        aria-invalid={error ? true : undefined}
+        onChange={(e) => update(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          else if (e.key === "Escape" && draftRef.current !== null) {
+            e.stopPropagation();
+            update(null);
+          }
+        }}
+      />
+      {error ? <CellError message={error} /> : null}
+    </>
+  );
+}
 
 interface ReviewRowProps {
-  pRow: DataRow;
-  mappedFields: string[];
-  fieldMap: Map<string, FieldConfig>;
-  rowHeight: number;
-  invalidEnumValueCounts: Map<string, Map<string, number>>;
+  row: DataRow;
+  columns: FieldConfig[];
+  readOnly: boolean;
+  invalidEnumCounts: Map<string, Map<string, number>>;
   updateRowData: (rowId: string, fieldKey: string, value: unknown) => void;
   bulkApplyValueMappings: (m: Record<string, Record<string, string>>) => void;
   deleteRow: (rowId: string) => void;
-  setEditingRowId: React.Dispatch<React.SetStateAction<string | null>>;
-  unpinTimerRef: React.MutableRefObject<number | null>;
-  resolveSuggestion: (
-    fieldKey: string,
-    source: string,
-    enumValues: string[]
-  ) => ValueMappingSuggestion;
+  onEditStart: (rowId: string) => void;
+  resolveSuggestion: (fieldKey: string, source: string, enumValues: string[]) => ValueMappingSuggestion;
 }
 
 const ReviewRow = React.memo(function ReviewRow({
-  pRow,
-  mappedFields,
-  fieldMap,
-  rowHeight,
-  invalidEnumValueCounts,
-  updateRowData,
-  bulkApplyValueMappings,
-  deleteRow,
-  setEditingRowId,
-  unpinTimerRef,
-  resolveSuggestion,
+  row, columns, readOnly, invalidEnumCounts, updateRowData, bulkApplyValueMappings, deleteRow, onEditStart, resolveSuggestion,
 }: ReviewRowProps) {
   return (
-    <Table.Tr>
-      {mappedFields.map((targetField) => {
-        const field = fieldMap.get(targetField);
-        const value = (pRow.data || {})[targetField] ?? "";
-        const fieldHasError = (pRow.errors || []).some((e) => e.field === targetField);
-        const firstError = (pRow.errors || []).find((e) => e.field === targetField);
-        const isEnum = field?.type === "enum" && field.enum?.length;
-        const valueStr = String(value);
-        const enumLower = isEnum ? new Set(field!.enum!.map((e) => e.toLowerCase())) : null;
-        const isInvalidEnum =
-          isEnum && valueStr.trim() !== "" && !enumLower!.has(valueStr.trim().toLowerCase());
-
+    <tr onFocus={() => onEditStart(row.id)} data-ff-row={row.id} data-ff-valid={row.isValid}>
+      {columns.map((field) => {
+        const raw = row.data[field.key];
+        const value = raw == null ? "" : String(raw);
+        const error = row.errors.find((e) => e.field === field.key)?.message;
+        const options = optionsFor(field);
+        const wrongEnum = field.type === "enum" && Boolean(options) && value !== "" && !options!.includes(value);
         return (
-          <Table.Td
-            key={`${pRow.id}-${targetField}`}
+          <td
+            key={field.key}
             style={{
-              borderBottom: "1px solid var(--ff-border, var(--mantine-color-gray-3))",
-              borderRight: "1px solid var(--ff-border, var(--mantine-color-gray-3))",
+              position: "relative",
+              height: ROW_H,
               padding: 0,
-              backgroundColor: isInvalidEnum
-                ? "var(--mantine-color-orange-0)"
-                : fieldHasError
-                ? "var(--mantine-color-red-0)"
-                : "var(--ff-bg-surface, white)",
-              height: rowHeight,
+              borderBottom: LINE,
+              borderRight: LINE,
+              backgroundColor: wrongEnum ? "var(--ff-warning-bg)" : error ? "var(--ff-error-bg)" : undefined,
             }}
           >
-            {isInvalidEnum ? (
+            {wrongEnum ? (
               <EnumCellPopover
-                field={field!}
-                rawValue={valueStr}
-                occurrences={invalidEnumValueCounts.get(targetField)?.get(valueStr) ?? 1}
-                suggestion={resolveSuggestion(targetField, valueStr, field!.enum!)}
+                field={field}
+                rawValue={value}
+                disabled={readOnly}
+                occurrences={invalidEnumCounts.get(field.key)?.get(value) ?? 1}
+                suggestion={resolveSuggestion(field.key, value, field.enum!)}
                 onApply={(target, applyToAll) => {
-                  if (applyToAll) {
-                    bulkApplyValueMappings({ [targetField]: { [valueStr]: target } });
-                  } else {
-                    updateRowData(pRow.id, targetField, target);
-                  }
+                  if (applyToAll) bulkApplyValueMappings({ [field.key]: { [value]: target } });
+                  else updateRowData(row.id, field.key, target);
                 }}
               />
+            ) : options ? (
+              <>
+                <select
+                  className="ff-cell"
+                  value={value}
+                  disabled={readOnly}
+                  aria-label={field.label}
+                  aria-invalid={error ? true : undefined}
+                  onChange={(e) => updateRowData(row.id, field.key, e.target.value)}
+                >
+                  <option value=""></option>
+                  {value && !options.includes(value) ? <option value={value}>{value}</option> : null}
+                  {options.map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+                <SelectArrow />
+                {error ? <CellError message={error} right={24} /> : null}
+              </>
             ) : (
-              <input
-                type={field?.type === "number" ? "number" : "text"}
-                value={valueStr}
-                aria-label={`${field?.label ?? targetField} for row ${pRow.id}`}
-                aria-invalid={fieldHasError || undefined}
-                onChange={(e) => updateRowData(pRow.id, targetField, e.target.value)}
-                onFocus={() => {
-                  if (unpinTimerRef.current) {
-                    window.clearTimeout(unpinTimerRef.current);
-                    unpinTimerRef.current = null;
-                  }
-                  setEditingRowId(pRow.id);
-                }}
-                onBlur={() => {
-                  if (unpinTimerRef.current) window.clearTimeout(unpinTimerRef.current);
-                  unpinTimerRef.current = window.setTimeout(() => {
-                    setEditingRowId((curr) => (curr === pRow.id ? null : curr));
-                    unpinTimerRef.current = null;
-                  }, PROCESSING.UNPIN_DELAY_MS);
-                }}
-                title={firstError?.message}
-                style={{
-                  width: "100%",
-                  height: `${rowHeight - 2}px`,
-                  border: fieldHasError
-                    ? "1px solid var(--mantine-color-red-5)"
-                    : "1px solid transparent",
-                  outline: "none",
-                  padding: "6px 10px",
-                  fontSize: "12px",
-                  backgroundColor: "transparent",
-                  color: "var(--ff-text, var(--mantine-color-gray-8))",
-                  boxSizing: "border-box",
-                }}
+              <TextCell
+                field={field}
+                rowId={row.id}
+                value={value}
+                error={error}
+                readOnly={readOnly}
+                onCommit={updateRowData}
               />
             )}
-          </Table.Td>
+          </td>
         );
       })}
-
-      {/* Actions column */}
-      <Table.Td
-        style={{
-          borderBottom: "1px solid var(--ff-border, var(--mantine-color-gray-3))",
-          padding: 0,
-          backgroundColor: "var(--ff-bg-surface, white)",
-          textAlign: "center",
-          width: LAYOUT.ACTIONS_COLUMN_WIDTH,
-        }}
-      >
-        <Button
-          size="compact-xs"
-          variant="subtle"
-          color="red"
-          aria-label={`Delete row ${pRow.id}`}
-          onClick={() => deleteRow(pRow.id)}
-          leftSection={<IconTrash size={14} />}
-          styles={{
-            root: {
-              height: `${rowHeight - 6}px`,
-              paddingLeft: 8,
-              paddingRight: 8,
-            },
+      <td style={{ height: ROW_H, padding: 0, borderBottom: LINE, textAlign: "center" }}>
+        <button
+          type="button"
+          disabled={readOnly}
+          aria-label="Delete row"
+          title="Delete row"
+          onClick={() => deleteRow(row.id)}
+          style={{
+            display: "inline-flex",
+            padding: 6,
+            border: 0,
+            background: "none",
+            cursor: readOnly ? "default" : "pointer",
+            color: "var(--ff-text-muted)",
           }}
         >
-          Delete
-        </Button>
-      </Table.Td>
-    </Table.Tr>
+          <IconTrash size={15} aria-hidden="true" />
+        </button>
+      </td>
+    </tr>
   );
 });
 
-// ── Top action bar (value mapping summary) ───────────────────────────
-
-interface ValueMappingBarProps {
-  buckets: UniqueValueBucket[];
-  onApplyAll: () => void;
-  highConfidenceCount: number;
-  aiLoading: boolean;
-  aiActive: boolean;
-}
+// ── Values that are not allowed ──────────────────────────────────────
 
 function ValueMappingBar({
-  buckets,
-  onApplyAll,
-  highConfidenceCount,
-  aiLoading,
-  aiActive,
-}: ValueMappingBarProps) {
-  const totalUnmapped = buckets.reduce((acc, b) => acc + b.values.length, 0);
-  if (totalUnmapped === 0) return null;
+  count, columnCount, bulkCount, aiLoading, disabled, onApplyAll,
+}: {
+  count: number;
+  columnCount: number;
+  bulkCount: number;
+  aiLoading: boolean;
+  disabled: boolean;
+  onApplyAll: () => void;
+}) {
+  if (count === 0) return null;
   return (
-    <Box
-      mb="md"
+    <Group
+      mb="sm"
       p="sm"
-      style={{
-        background: "var(--mantine-color-orange-0)",
-        border: "1px solid var(--mantine-color-orange-2)",
-        borderRadius: 8,
-      }}
+      gap="sm"
+      justify="space-between"
+      data-ff-part="value-mapping-bar"
+      style={{ background: "var(--ff-warning-bg)", border: "1px solid var(--ff-warning-border)", borderRadius: 8 }}
     >
-      <Group justify="space-between" align="center" wrap="nowrap">
-        <Group gap="xs" wrap="nowrap">
-          <IconAlertTriangle size={16} color="var(--mantine-color-orange-7)" />
-          <Text size="sm" fw={500} c="orange.9">
-            {totalUnmapped} unmapped value{totalUnmapped === 1 ? "" : "s"} across {buckets.length} column
-            {buckets.length === 1 ? "" : "s"}
-          </Text>
-          {aiLoading ? (
-            <Group gap={6} wrap="nowrap">
-              <Loader size={12} color="orange" />
-              <Text size="xs" c="orange.8" fw={500}>
-                AI analyzing…
-              </Text>
-            </Group>
-          ) : aiActive ? (
-            <Badge size="xs" color="grape" variant="light" leftSection={<IconSparkles size={10} />}>
-              AI suggestions ready
-            </Badge>
-          ) : (
-            <Text size="xs" c="dimmed">
-              Click any highlighted cell to fix individually, or apply suggestions in bulk.
-            </Text>
-          )}
-        </Group>
+      <Group gap="xs" style={{ flex: "1 1 260px" }}>
+        <IconAlertTriangle size={16} aria-hidden="true" style={{ color: "var(--ff-warning)" }} />
+        <Text size="sm" c="var(--ff-warning)">
+          {count} {count === 1 ? "value is" : "different values are"} not allowed in {columnCount}{" "}
+          {columnCount === 1 ? "column" : "columns"}. Click a highlighted cell to replace it.
+        </Text>
+        {aiLoading ? <Loader size={14} color="var(--ff-warning)" aria-label="Looking for suggestions" /> : null}
+      </Group>
+      {bulkCount > 0 ? (
         <Button
           size="xs"
-          color="dark"
+          className="ff-btn-primary"
           leftSection={<IconSparkles size={14} />}
           onClick={onApplyAll}
-          disabled={highConfidenceCount === 0 || aiLoading}
+          disabled={disabled || aiLoading}
         >
-          Apply {highConfidenceCount} suggestion{highConfidenceCount === 1 ? "" : "s"}
+          Apply {bulkCount} {bulkCount === 1 ? "suggestion" : "suggestions"}
         </Button>
-      </Group>
-    </Box>
+      ) : null}
+    </Group>
   );
 }
 
@@ -426,7 +366,8 @@ interface AiMappingResult {
 
 async function fetchAiSuggestions(
   endpoint: string,
-  buckets: UniqueValueBucket[]
+  buckets: UniqueValueBucket[],
+  signal: AbortSignal
 ): Promise<Map<string, Map<string, AiMappingResult>>> {
   const out = new Map<string, Map<string, AiMappingResult>>();
   if (buckets.length === 0) return out;
@@ -443,46 +384,41 @@ async function fetchAiSuggestions(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal,
     });
     if (!res.ok) return out;
     const data = (await res.json()) as { results?: Array<{ fieldKey: string; mappings?: AiMappingResult[] }> };
     for (const r of data.results ?? []) {
       const inner = new Map<string, AiMappingResult>();
       for (const m of r.mappings ?? []) {
-        if (typeof m.source === "string") {
+        // A suggestion outside the allowed values would only create a new error.
+        const allowed = buckets.find((b) => b.fieldKey === r.fieldKey)?.enumValues;
+        if (typeof m.source === "string" && m.target && allowed?.includes(m.target)) {
           inner.set(m.source, m);
         }
       }
       if (inner.size > 0) out.set(r.fieldKey, inner);
     }
   } catch (err) {
-    if (typeof console !== "undefined") {
-      console.warn("[ReviewStep] AI suggestion fetch failed; falling back to local synonyms.", err);
+    if (!signal.aborted) {
+      console.warn("[Filefeed] AI value suggestions failed; using local matching.", err);
     }
   }
   return out;
 }
 
-// ── Props ────────────────────────────────────────────────────────────
+// ── Review step ──────────────────────────────────────────────────────
 
 export interface ReviewStepProps {
   store: StoreApi<WorkbookStore>;
   sheetConfig: SheetConfig;
   onSubmit: () => void;
   onBack: () => void;
-  isChunkingPlanned: boolean;
+  isSubmitting: boolean;
+  allowInvalidRows: boolean;
 }
 
-// ── Component ────────────────────────────────────────────────────────
-
-export function ReviewStep({
-  store,
-  sheetConfig,
-  onSubmit,
-  onBack,
-  isChunkingPlanned,
-}: ReviewStepProps) {
-  // Store subscriptions
+export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting, allowInvalidRows }: ReviewStepProps) {
   const processedData = useStore(store, (s) => s.processedData);
   const mappingState = useStore(store, (s) => s.mappingState);
   const isLoading = useStore(store, (s) => s.isLoading);
@@ -492,357 +428,271 @@ export function ReviewStep({
   const bulkApplyValueMappings = useStore(store, (s) => s.bulkApplyValueMappings);
   const aiSuggestEndpoint = useStore(store, (s) => s.config.aiSuggestEndpoint);
 
-  // AI suggestion overlay (fetched once per unique bucket signature)
-  const [aiSuggestions, setAiSuggestions] = useState<Map<string, Map<string, AiMappingResult>>>(new Map());
-  const [aiLoading, setAiLoading] = useState(false);
-  const aiFetchedKeyRef = useRef<string | null>(null);
-  const aiInflightSigRef = useRef<string | null>(null);
-
-  // Local state
-  const [reviewFilter, setReviewFilter] = useState<"all" | "valid" | "invalid">("all");
+  const [filter, setFilter] = useState<RowFilter>("all");
+  /** Stays in the list while it is being edited, even once it no longer fits the filter. */
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
-  const [reviewScrollTop, setReviewScrollTop] = useState(0);
-  const [reviewViewportHeight, setReviewViewportHeight] = useState<number>(LAYOUT.REVIEW_VIEWPORT_HEIGHT);
-  const reviewViewportRef = useRef<HTMLDivElement | null>(null);
-  const unpinTimerRef = useRef<number | null>(null);
-  const rafRef = useRef<number>(0);
+  const readOnly = isLoading || isSubmitting;
 
-  // O(1) field lookup instead of .find() per cell
-  const fieldMap = useMemo(() => {
-    const map = new Map<string, FieldConfig>();
-    for (const f of sheetConfig.fields) map.set(f.key, f);
-    return map;
-  }, [sheetConfig.fields]);
+  // Mapped fields, plus required ones the file did not have, so that every
+  // error on a row has a cell where it can be seen and fixed.
+  const columns = useMemo(() => {
+    const mapped = new Set(Object.values(mappingState));
+    return sheetConfig.fields.filter((f) => mapped.has(f.key) || f.required);
+  }, [mappingState, sheetConfig.fields]);
 
-  // Single-pass partition
-  const { validSubset, invalidSubset, validCount, invalidCount } = useMemo(() => {
-    const valid: typeof processedData = [];
-    const invalid: typeof processedData = [];
-    for (let i = 0; i < processedData.length; i++) {
-      if (processedData[i].isValid) valid.push(processedData[i]);
-      else invalid.push(processedData[i]);
-    }
-    return {
-      validSubset: valid,
-      invalidSubset: invalid,
-      validCount: valid.length,
-      invalidCount: invalid.length,
-    };
+  const counts = useMemo(() => {
+    let valid = 0;
+    for (const r of processedData) if (r.isValid) valid++;
+    return { all: processedData.length, valid, invalid: processedData.length - valid };
   }, [processedData]);
 
-  const allCount = processedData.length;
-  const showCountLoader = isLoading && isChunkingPlanned;
+  const rows = useMemo(() => {
+    if (filter === "all") return processedData;
+    const wantValid = filter === "valid";
+    return processedData.filter((r) => r.isValid === wantValid || r.id === editingRowId);
+  }, [processedData, filter, editingRowId]);
 
-  const filterItems = useMemo(
-    () => [
-      { label: "All" as const, value: "all" as const, count: allCount },
-      { label: "Valid" as const, value: "valid" as const, count: validCount },
-      { label: "Invalid" as const, value: "invalid" as const, count: invalidCount },
-    ],
-    [allCount, validCount, invalidCount]
-  );
-
-  const mappedFields = useMemo(
-    () =>
-      Object.entries(mappingState)
-        .filter(([, tgt]) => tgt)
-        .map(([, tgt]) => String(tgt)),
-    [mappingState]
-  );
-
-  // Compute invalid enum buckets from the *current* processed data so it
-  // updates live as the user fixes values inline.
+  // ── Values outside the allowed list ──
   const enumBuckets = useMemo(
-    () => extractInvalidEnumValuesFromProcessed(processedData, sheetConfig.fields),
-    [processedData, sheetConfig.fields]
+    () => (isLoading ? [] : extractInvalidEnumValuesFromProcessed(processedData, sheetConfig.fields)),
+    [isLoading, processedData, sheetConfig.fields]
   );
+  const invalidEnumCounts = useMemo(
+    () => new Map(enumBuckets.map((b) => [b.fieldKey, new Map(b.values.map((v) => [v.value, v.count]))])),
+    [enumBuckets]
+  );
+  const { suggestions, aiLoading } = useAiSuggestions(aiSuggestEndpoint, enumBuckets);
 
-  // O(1) lookup: per target-field, count of each invalid raw value. Drives the
-  // popover's "Apply to all N rows" affordance without a second pass.
-  const invalidEnumValueCounts = useMemo(() => {
-    const map = new Map<string, Map<string, number>>();
-    for (const b of enumBuckets) {
-      const inner = new Map<string, number>();
-      for (const v of b.values) inner.set(v.value, v.count);
-      map.set(b.fieldKey, inner);
-    }
-    return map;
-  }, [enumBuckets]);
-
-  // Resolve a suggestion for a (field, source) pair: prefer AI when present,
-  // fall back to the deterministic local synonym/fuzzy strategy.
   const resolveSuggestion = useCallback(
-    (fieldKey: string, source: string, enumValues: string[]) => {
-      const ai = aiSuggestions.get(fieldKey)?.get(source);
-      if (ai && ai.target) {
-        return {
-          source,
-          target: ai.target,
-          confidence: ai.confidence,
-          reason: "ai" as const,
-        };
-      }
-      const local = suggestValueMapping(source, enumValues);
-      return { ...local, reason: local.reason };
+    (fieldKey: string, source: string, enumValues: string[]): ValueMappingSuggestion => {
+      const ai = suggestions.get(fieldKey)?.get(source);
+      if (ai?.target) return { source, target: ai.target, confidence: ai.confidence, reason: "ai" };
+      return suggestValueMapping(source, enumValues);
     },
-    [aiSuggestions]
+    [suggestions]
   );
 
-  // Pre-compute high-confidence suggestions for the bulk-apply button.
-  const highConfidenceMappings = useMemo(() => {
-    const out: Record<string, Record<string, string>> = {};
-    let total = 0;
+  const bulk = useMemo(() => {
+    const mappings: Record<string, Record<string, string>> = {};
+    let count = 0;
     for (const b of enumBuckets) {
       for (const v of b.values) {
-        const sug = resolveSuggestion(b.fieldKey, v.value, b.enumValues);
-        if (sug.target && sug.confidence >= 0.85) {
-          if (!out[b.fieldKey]) out[b.fieldKey] = {};
-          out[b.fieldKey][v.value] = sug.target;
-          total++;
-        }
+        const s = resolveSuggestion(b.fieldKey, v.value, b.enumValues);
+        if (!s.target || s.confidence < BULK_CONFIDENCE) continue;
+        (mappings[b.fieldKey] ??= {})[v.value] = s.target;
+        count++;
       }
     }
-    return { mappings: out, count: total };
+    return { mappings, count };
   }, [enumBuckets, resolveSuggestion]);
 
-  // Trigger an AI batch fetch whenever the set of unmatched values changes
-  // (e.g. after the initial processing finishes, or after a bulk fix shrinks
-  // the bucket list). Uses an in-flight signature ref instead of a per-effect
-  // cancelled closure: when chunked processing emits a new processedData ref
-  // mid-fetch, enumBuckets recomputes to a new array but the signature is
-  // unchanged. A cleanup-cancel here would orphan the in-flight loading flag.
-  useEffect(() => {
-    if (!aiSuggestEndpoint) return;
-    if (enumBuckets.length === 0) return;
-
-    const signature = enumBuckets
-      .map((b) => `${b.fieldKey}:${b.values.map((v) => v.value).sort().join("|")}`)
-      .sort()
-      .join(";;");
-
-    if (signature === aiFetchedKeyRef.current) return;
-    aiFetchedKeyRef.current = signature;
-    aiInflightSigRef.current = signature;
-
-    setAiLoading(true);
-    fetchAiSuggestions(aiSuggestEndpoint, enumBuckets).then((result) => {
-      if (aiInflightSigRef.current !== signature) return;
-      aiInflightSigRef.current = null;
-      setAiSuggestions(result);
-      setAiLoading(false);
-    });
-  }, [aiSuggestEndpoint, enumBuckets]);
-
-  const handleApplyAllSuggestions = useCallback(() => {
-    if (highConfidenceMappings.count === 0) return;
-    bulkApplyValueMappings(highConfidenceMappings.mappings);
-  }, [highConfidenceMappings, bulkApplyValueMappings]);
-
-  const visibleRows = useMemo(() => {
-    let rows = processedData;
-    if (reviewFilter === "valid") rows = validSubset;
-    else if (reviewFilter === "invalid") rows = invalidSubset;
-    if (reviewFilter === "invalid" && editingRowId) {
-      const editing = processedData.find((r) => r.id === editingRowId);
-      if (editing && !rows.some((r) => r.id === editing.id)) {
-        rows = [editing, ...rows];
-      }
-    }
-    return rows;
-  }, [processedData, validSubset, invalidSubset, reviewFilter, editingRowId]);
-
-  // ── Virtualization ────────────────────────────────────────────────
-  const ROW_H = LAYOUT.REVIEW_ROW_HEIGHT;
+  // ── Virtualization ──
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState<number>(LAYOUT.REVIEW_VIEWPORT_HEIGHT);
 
   useEffect(() => {
-    const el = reviewViewportRef.current;
-    if (!el) return;
-    const measure = () =>
-      setReviewViewportHeight(el.clientHeight || LAYOUT.REVIEW_VIEWPORT_HEIGHT);
-    measure();
-    const ro = new ResizeObserver(measure);
+    const el = viewportRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setViewportHeight(el.clientHeight || LAYOUT.REVIEW_VIEWPORT_HEIGHT));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => {
-    const unpinRef = unpinTimerRef;
-    const animRef = rafRef;
-    return () => {
-      if (unpinRef.current) window.clearTimeout(unpinRef.current);
-      if (animRef.current) cancelAnimationFrame(animRef.current);
-    };
-  }, []);
+  const firstVisible = Math.min(Math.floor(scrollTop / ROW_H), Math.max(0, rows.length - 1));
+  const start = Math.max(0, firstVisible - LAYOUT.REVIEW_OVERSCAN);
+  const end = Math.min(rows.length, firstVisible + Math.ceil(viewportHeight / ROW_H) + LAYOUT.REVIEW_OVERSCAN);
 
-  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    const scrollTop = e.currentTarget.scrollTop;
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    rafRef.current = requestAnimationFrame(() => {
-      setReviewScrollTop(scrollTop);
-    });
-  }, []);
-
-  const visibleCount = Math.ceil(reviewViewportHeight / ROW_H) + LAYOUT.REVIEW_OVERSCAN;
-  const startIdx = Math.max(
-    0,
-    Math.floor(reviewScrollTop / ROW_H) - LAYOUT.REVIEW_OVERSCAN_HALF
-  );
-  const endIdx = Math.min(visibleRows.length, startIdx + visibleCount);
-  const paddingTop = startIdx * ROW_H;
-  const paddingBottom = Math.max(0, (visibleRows.length - endIdx) * ROW_H);
-
-  const handleBack = useCallback(() => {
-    setEditingRowId(null);
-    onBack();
-  }, [onBack]);
-
-  const submitBtnStyle = useMemo(
-    () => ({
-      root: {
-        backgroundColor: isLoading ? "var(--mantine-color-gray-4)" : "black",
-        color: "white",
-        border: "none",
-        opacity: isLoading ? 0.7 : 1,
-        "&:hover": { backgroundColor: "#333" },
-        "&:disabled": {
-          backgroundColor: "var(--mantine-color-gray-4)",
-          color: "var(--mantine-color-gray-6)",
-          border: "none",
-          cursor: "not-allowed",
-          boxShadow: "none",
-          textDecoration: "none",
-        },
-      },
-    }),
-    [isLoading]
-  );
+  const blocked = counts.invalid > 0 && !allowInvalidRows;
+  const rowsLabel = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"}`;
 
   return (
-    <Card shadow="sm" padding="md" radius="md" withBorder>
-      {/* ─── Header bar ─── */}
-      <Group justify="space-between" align="center">
-        <Text size="sm" c="gray.8" fw={500}>
-          Review &amp; fix
-        </Text>
-        <Group gap="md">
-          <Button
-            size="xs"
-            variant="outline"
-            color="red"
-            onClick={() => deleteInvalidRows()}
-            disabled={invalidCount === 0}
-            styles={deleteInvalidBtnStyles}
-          >
-            Delete all invalid
-          </Button>
-          <Button variant="outline" size="xs" onClick={handleBack} styles={outlineBtnStyles}>
+    <div data-ff-part="review-step">
+      <Group justify="space-between" align="center" gap="sm">
+        <Text size="sm" fw={600}>Review and fix</Text>
+        <Group gap="xs">
+          <ReviewFilterBar
+            counts={counts}
+            selected={filter}
+            onSelect={(f) => {
+              setEditingRowId(null);
+              setFilter(f);
+              if (viewportRef.current) viewportRef.current.scrollTop = 0;
+              setScrollTop(0);
+            }}
+            isLoading={isLoading}
+          />
+          {counts.invalid > 0 && !isLoading ? (
+            <Button size="xs" className="ff-btn-danger" onClick={deleteInvalidRows} disabled={readOnly}>
+              Delete {rowsLabel(counts.invalid)} with errors
+            </Button>
+          ) : null}
+          <Button size="xs" className="ff-btn-secondary" onClick={onBack} disabled={isSubmitting}>
             Back to mapping
           </Button>
           <Button
             size="xs"
-            radius="md"
+            className="ff-btn-primary"
             onClick={onSubmit}
-            disabled={isLoading}
-            styles={submitBtnStyle}
+            loading={isSubmitting}
+            disabled={isLoading || counts.all === 0 || blocked}
           >
-            Submit
+            {counts.all === 0 || isLoading ? "Submit" : `Submit ${rowsLabel(counts.all)}`}
           </Button>
-          <ReviewFilterBar
-            items={filterItems}
-            selected={reviewFilter}
-            onSelect={setReviewFilter}
-            isLoading={showCountLoader}
-          />
         </Group>
       </Group>
 
-      <Divider my="md" />
+      <Divider my="sm" color="var(--ff-border)" />
+
+      {blocked && !isLoading ? (
+        <Text size="sm" c="var(--ff-text-secondary)" mb="sm" role="status" data-ff-part="submit-blocked">
+          {rowsLabel(counts.invalid)} {counts.invalid === 1 ? "has" : "have"} errors. Fix or delete{" "}
+          {counts.invalid === 1 ? "it" : "them"} to submit.
+        </Text>
+      ) : null}
 
       <ValueMappingBar
-        buckets={enumBuckets}
-        onApplyAll={handleApplyAllSuggestions}
-        highConfidenceCount={highConfidenceMappings.count}
+        count={enumBuckets.reduce((n, b) => n + b.values.length, 0)}
+        columnCount={enumBuckets.length}
+        bulkCount={bulk.count}
         aiLoading={aiLoading}
-        aiActive={!aiLoading && aiSuggestions.size > 0}
+        disabled={readOnly}
+        onApplyAll={() => bulkApplyValueMappings(bulk.mappings)}
       />
 
-      {/* ─── Scrollable virtualized table ─── */}
       <div
-        ref={reviewViewportRef}
-        onScroll={handleScroll}
-        style={{ height: LAYOUT.REVIEW_VIEWPORT_HEIGHT, overflow: "auto" }}
+        ref={viewportRef}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        onBlur={(e) => {
+          const next = e.relatedTarget as Node | null;
+          // Focus going to a popup of this row (or nowhere yet) is not the end of the edit.
+          if (next && !e.currentTarget.contains(next)) setEditingRowId(null);
+        }}
+        style={{ maxHeight: LAYOUT.REVIEW_VIEWPORT_HEIGHT, overflow: "auto", border: LINE, borderRadius: 8 }}
       >
-        <Table
-          striped={false}
-          highlightOnHover
-          withTableBorder
-          withColumnBorders
+        <table
+          aria-label="Imported rows"
+          aria-rowcount={rows.length}
           style={{
-            backgroundColor: "var(--ff-bg-surface, white)",
-            borderCollapse: "collapse",
+            width: "100%",
+            minWidth: columns.length * LAYOUT.REVIEW_COLUMN_WIDTH + 48,
             tableLayout: "fixed",
-            width: "max-content",
-            minWidth: "100%",
+            borderCollapse: "separate",
+            borderSpacing: 0,
           }}
         >
-          <Table.Thead>
-            <Table.Tr style={{ backgroundColor: "var(--ff-header-bg, var(--mantine-color-gray-0))" }}>
-              {mappedFields.map((targetField) => {
-                const field = fieldMap.get(targetField);
-                return (
-                  <Table.Th
-                    key={targetField}
-                    style={{ ...headerCellStyle, minWidth: LAYOUT.MIN_COLUMN_WIDTH }}
-                  >
-                    {String(field?.label ?? targetField)}
-                  </Table.Th>
-                );
-              })}
-              <Table.Th style={actionsHeaderStyle}>Actions</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-
-          <Table.Tbody>
-            {/* Top spacer */}
-            {paddingTop > 0 && (
-              <Table.Tr>
-                <Table.Td
-                  colSpan={Math.max(1, mappedFields.length) + 1}
-                  style={{ ...spacerCellStyle, height: paddingTop }}
-                />
-              </Table.Tr>
-            )}
-
-            {/* Visible rows */}
-            {visibleRows.slice(startIdx, endIdx).map((pRow) => (
+          <colgroup>
+            {columns.map((f) => <col key={f.key} />)}
+            <col style={{ width: 48 }} />
+          </colgroup>
+          <thead>
+            <tr>
+              {columns.map((f) => (
+                <th key={f.key} scope="col" title={f.description ?? f.label} style={HEAD_CELL}>
+                  {f.label}
+                  {f.required ? <span style={{ color: "var(--ff-error)" }}> *</span> : null}
+                </th>
+              ))}
+              <th scope="col" style={{ ...HEAD_CELL, borderRight: 0 }}>
+                <VisuallyHidden>Actions</VisuallyHidden>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {start > 0 ? <Spacer height={start * ROW_H} span={columns.length + 1} /> : null}
+            {rows.slice(start, end).map((row) => (
               <ReviewRow
-                key={pRow.id}
-                pRow={pRow}
-                mappedFields={mappedFields}
-                fieldMap={fieldMap}
-                rowHeight={ROW_H}
-                invalidEnumValueCounts={invalidEnumValueCounts}
+                key={row.id}
+                row={row}
+                columns={columns}
+                readOnly={readOnly}
+                invalidEnumCounts={invalidEnumCounts}
                 updateRowData={updateRowData}
                 bulkApplyValueMappings={bulkApplyValueMappings}
                 deleteRow={deleteRow}
-                setEditingRowId={setEditingRowId}
-                unpinTimerRef={unpinTimerRef}
+                onEditStart={setEditingRowId}
                 resolveSuggestion={resolveSuggestion}
               />
             ))}
-
-            {/* Bottom spacer */}
-            {paddingBottom > 0 && (
-              <Table.Tr>
-                <Table.Td
-                  colSpan={Math.max(1, mappedFields.length) + 1}
-                  style={{ ...spacerCellStyle, height: paddingBottom }}
-                />
-              </Table.Tr>
-            )}
-          </Table.Tbody>
-        </Table>
+            {end < rows.length ? <Spacer height={(rows.length - end) * ROW_H} span={columns.length + 1} /> : null}
+            {rows.length === 0 && !isLoading ? (
+              <tr>
+                <td colSpan={columns.length + 1} style={{ padding: "28px 12px", textAlign: "center", color: "var(--ff-text-muted)" }}>
+                  {filter === "invalid" ? "No rows with errors." : filter === "valid" ? "No valid rows yet." : "No rows left."}
+                </td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
       </div>
-    </Card>
+    </div>
   );
+}
+
+const HEAD_CELL: React.CSSProperties = {
+  position: "sticky",
+  top: 0,
+  zIndex: 3,
+  height: 36,
+  padding: "0 10px",
+  textAlign: "left",
+  fontSize: 12,
+  fontWeight: 600,
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  backgroundColor: "var(--ff-bg-subtle)",
+  borderBottom: LINE,
+  borderRight: LINE,
+};
+
+function Spacer({ height, span }: { height: number; span: number }) {
+  return (
+    <tr aria-hidden="true">
+      <td colSpan={span} style={{ height, padding: 0, border: 0 }} />
+    </tr>
+  );
+}
+
+/** Asks the endpoint once per distinct set of values, and never waits longer than the timeout. */
+function useAiSuggestions(endpoint: string | undefined, buckets: UniqueValueBucket[]) {
+  const [suggestions, setSuggestions] = useState<Map<string, Map<string, AiMappingResult>>>(new Map());
+  const [aiLoading, setAiLoading] = useState(false);
+  const askedRef = useRef(new Set<string>());
+  const controllerRef = useRef<AbortController | null>(null);
+
+  useEffect(
+    () => () => {
+      controllerRef.current?.abort();
+      // Strict Mode unmounts and mounts again; the second mount has to ask again.
+      askedRef.current.clear();
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!endpoint) return;
+    // Only ask about values not asked about before; fixing one must not repeat the rest.
+    const fresh = buckets
+      .map((b) => ({ ...b, values: b.values.filter((v) => !askedRef.current.has(`${b.fieldKey}\u0000${v.value}`)) }))
+      .filter((b) => b.values.length > 0);
+    if (fresh.length === 0) return;
+    for (const b of fresh) for (const v of b.values) askedRef.current.add(`${b.fieldKey}\u0000${v.value}`);
+
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+    setAiLoading(true);
+    void fetchAiSuggestions(endpoint, fresh, controller.signal).then((result) => {
+      clearTimeout(timer);
+      if (controllerRef.current === controller) setAiLoading(false);
+      setSuggestions((prev) => {
+        const next = new Map(prev);
+        for (const [key, inner] of result) next.set(key, new Map([...(next.get(key) ?? []), ...inner]));
+        return next;
+      });
+    });
+  }, [endpoint, buckets]);
+
+  return { suggestions, aiLoading };
 }
