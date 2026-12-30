@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write # npm trusted publishing: no stored key that can expire
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -38,7 +39,8 @@ jobs:
       - name: Test
         run: npm test
 
+      # Trusted publishing needs npm 11.5.1 or later.
       - name: Publish
-        run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm --version
+          npm publish --access public
