@@ -11,26 +11,25 @@ The first stable release. The data you receive is now predictable, the importer 
 Check these before you upgrade. They change what your code receives.
 
 - **Rows with errors can no longer be submitted by default.** The user has to fix or delete them. To get the old behavior set `processing.allowInvalidRows: true` and check `row.isValid`.
-- **Dates are `yyyy-MM-dd` strings.** 0.1.11 returned a full timestamp such as `2024-01-15T00:00:00.000Z`. Use `processing.dateOutputFormat` or a field's `format.output` for another format.
+- **Dates are `yyyy-MM-dd` strings.** Before, you received a full timestamp such as `2024-01-15T00:00:00.000Z`. Use `processing.dateOutputFormat` or a field's `format.output` for another format.
 - **Blank cells are `null`,** and every row has every field, including fields the file had no column for. Before, they could be `""`, `undefined` or missing.
 - **Values that cannot be read are kept and reported.** A boolean such as "maybe" used to become `false`. It now stays "maybe" and the row has an error.
-- **`format.digits` returns a number.** It used to return text.
-- **`FilefeedSheet.onSubmit` is called once with all rows** unless you set `processing.chunkSize`.
-- **Names in capitals are no longer changed automatically.** Set `defaultTransform: "capitalize"` on the field if you want it.
-- **The last row is always kept.** Removing a row of instructions is now opt-in: `processing.autoDetectMetadataRow: true`.
+- **`FilefeedSheet.onSubmit` is called once with all rows** unless you set `processing.chunkSize`. Before, it was called for every 2,000 rows.
 - **`onRecordHook` errors are shown to the user** and stop the submit instead of being ignored.
 - **TypeScript 5.0 or later** is needed for the types. Optional fields are typed `T | null`.
-- The importer no longer reads the Mantine theme of the page around it. Use the `--ff-*` CSS variables to change its colors.
+- **Styles are isolated.** CSS that changed parts of the importer may no longer apply. Use the `--ff-*` CSS variables to change its colors.
+- **You no longer install the importer's dependencies yourself.** Remove these if your own code does not use them: `@mantine/core`, `@tabler/icons-react`, `jschardet`, `papaparse`, `xlsx`, `zustand`.
 
 ### Added
 
 - `.tsv` and `.txt` files.
-- `phone` and `enum` field types, with suggestions for values that are not allowed.
+- The `enum` field type, with suggestions for values that are not allowed.
 - `FilefeedSheet` accepts `processing`, `transformRegistry`, `validationRegistry`, `events` and saved `pipelineMappings`.
 - `onSubmit` and `onWorkbookComplete` can return a promise. If it rejects, the user sees why and keeps their data.
-- A failed batch is retried once. Submitting again continues from the batch that failed.
+- After a failed batch, submitting again continues from that batch.
 - `aiColumnSuggestEndpoint` and `aiSuggestEndpoint`, to add your own AI suggestions for columns and values.
-- `processing.dateInputOrder`, `dateOutputFormat`, `skipRows`, `allowInvalidRows` and `allowUnmappedRequired`.
+- `processing` options `dateInputOrder`, `dateOutputFormat`, `skipRows`, `autoDetectMetadataRow`, `allowInvalidRows` and `allowUnmappedRequired`.
+- `format` on number and date fields, and `description` shown in the mapping step.
 - Pasting a block of cells from a spreadsheet into manual entry.
 - `code` on every validation error, and `hasData()` on the workbook ref.
 - Dark theme on every step, layouts for phones, keyboard and screen reader support.

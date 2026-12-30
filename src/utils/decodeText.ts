@@ -14,6 +14,9 @@ function decode(bytes: Uint8Array, encoding: string, fatal = false): string | nu
  */
 const CENTRAL_EUROPEAN = /[šŠžŽťŤźŹ]|ić(?!\p{L})|[ae]č|\p{L}[łąż](?=\p{L})|ő(?!e)/gu;
 
+/** The reverse: "Muñoz" and "Hélène" read as Windows-1250 would be "Muńoz" and "Hélčne". */
+const WESTERN = /ń(?=[aeiou])|ŕ|č[b-df-hj-np-tv-z]{1,2}es?(?!\p{L})/giu;
+
 /**
  * Windows-1250 and Windows-1252 use the same bytes for different letters, and
  * statistical detection nearly always answers 1252. A few foreign names in a
@@ -23,7 +26,8 @@ function westernOrCentral(bytes: Uint8Array): string {
   const text = decode(bytes, "windows-1250") ?? "";
   const accented = text.match(/[^\p{ASCII}\p{P}\p{S}\s]/gu)?.length ?? 0;
   const central = text.match(CENTRAL_EUROPEAN)?.length ?? 0;
-  return central > 0 && central * 20 >= accented ? "windows-1250" : "windows-1252";
+  const western = text.match(WESTERN)?.length ?? 0;
+  return central > western && central * 20 >= accented ? "windows-1250" : "windows-1252";
 }
 
 /**
