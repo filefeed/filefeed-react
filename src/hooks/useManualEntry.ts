@@ -1,134 +1,147 @@
-import { useCallback, useMemo, useRef, useState } from "react";
-import type { FieldConfig, ValidationRegistry } from "../types";
-import { validateFieldWithRegistry } from "../utils/dataProcessing";
+import { useCallback, useMemo, useState } from "react";
+import type { DataRow, FieldConfig, TransformRegistry, ValidationRegistry } from "../types";
+import { applyUniquenessChecks, isBlank, processRowBatch } from "../utils/dataProcessing";
+import type { ProcessingContext } from "../utils/dataProcessing";
+import { parseFlexibleDate, formatDate } from "../utils/coerce";
 
-export type ManualEntryFilter = "all" | "valid" | "invalid";
+export type RowFilter = "all" | "valid" | "invalid";
+
+/** What the user typed, by row index and field key. */
+export type ManualData = Record<number, Record<string, string>>;
+
+/** Empty rows kept below the last filled one, so the grid never runs out. */
+const SPARE_ROWS = 5;
+
+/**
+ * Runs typed rows through the same pipeline as a file: transforms, type
+ * conversion, validation of every field and uniqueness.
+ */
+export function buildManualRows(
+  data: ManualData,
+  fields: FieldConfig[],
+  transformRegistry?: TransformRegistry,
+  validationRegistry?: ValidationRegistry,
+  context?: ProcessingContext
+): DataRow[] {
+  const pipeline = { fieldMappings: fields.map((f) => ({ source: f.key, target: f.key })) };
+  const rows = Object.keys(data)
+    .map(Number)
+    .filter((i) => Object.values(data[i]).some((v) => !isBlank(v)))
+    .sort((a, b) => a - b)
+    .map((index) => {
+      const raw: Record<string, unknown> = {};
+      for (const f of fields) raw[f.key] = data[index][f.key] ?? "";
+      const [row] = processRowBatch(
+        [raw], index, fields, pipeline, {}, transformRegistry, validationRegistry, undefined, context
+      );
+      return { ...row, id: `manual-row-${index}` };
+    });
+  return applyUniquenessChecks(rows, fields);
+}
 
 export interface UseManualEntryReturn {
-  manualEntryData: Record<string, Record<string, unknown>>;
-  manualEntryErrors: Record<string, Record<string, string>>;
-  selectedFilter: ManualEntryFilter;
-  setSelectedFilter: (f: ManualEntryFilter) => void;
-  isCalculatingValidation: boolean;
-  totalRows: number;
-  validRows: number;
-  invalidRows: number;
-  isRowVisible: (rowIndex: number) => boolean;
-  handleManualEntryChange: (
-    rowIndex: number,
-    fieldKey: string,
-    value: string
-  ) => void;
+  data: ManualData;
+  /** Validated rows, without the empty ones. */
+  rows: DataRow[];
+  counts: { all: number; valid: number; invalid: number };
+  filter: RowFilter;
+  setFilter: (f: RowFilter) => void;
+  /** Row indexes to draw, given how many fit on screen. */
+  visibleRows: (fitting: number) => number[];
+  errorFor: (rowIndex: number, fieldKey: string) => string | undefined;
+  change: (rowIndex: number, fieldKey: string, value: string) => void;
+  /** Fills a block of cells copied from a spreadsheet. */
+  paste: (rowIndex: number, fieldKey: string, text: string) => void;
+  setActiveRow: (rowIndex: number | null) => void;
   reset: () => void;
 }
 
 export function useManualEntry(
-  fields?: FieldConfig[],
-  validationRegistry?: ValidationRegistry
+  fields: FieldConfig[],
+  transformRegistry?: TransformRegistry,
+  validationRegistry?: ValidationRegistry,
+  context?: ProcessingContext
 ): UseManualEntryReturn {
-  const [manualEntryData, setManualEntryData] = useState<Record<string, Record<string, unknown>>>({});
-  const [manualEntryErrors, setManualEntryErrors] = useState<Record<string, Record<string, string>>>({});
-  const [selectedFilter, setSelectedFilter] = useState<ManualEntryFilter>("all");
+  const [data, setData] = useState<ManualData>({});
+  const [filter, setFilter] = useState<RowFilter>("all");
+  const [activeRow, setActiveRow] = useState<number | null>(null);
 
-  const dataRef = useRef(manualEntryData);
-  dataRef.current = manualEntryData;
+  const rows = useMemo(
+    () => buildManualRows(data, fields, transformRegistry, validationRegistry, context),
+    [data, fields, transformRegistry, validationRegistry, context]
+  );
 
-  const validateField = useCallback((fieldKey: string, value: unknown, rowIndex: number, rowData: Record<string, unknown>): string | null => {
-    if (!fields || fields.length === 0) return null;
-    const field = fields.find((f) => f.key === fieldKey);
-    if (!field) return null;
+  const byIndex = useMemo(() => {
+    const m = new Map<number, DataRow>();
+    for (const r of rows) m.set(Number(r.id.replace("manual-row-", "")), r);
+    return m;
+  }, [rows]);
 
-    const errors = validateFieldWithRegistry(value, field, rowIndex, rowData, validationRegistry);
-    return errors.length > 0 ? errors[0].message : null;
-  }, [fields, validationRegistry]);
+  const counts = useMemo(() => {
+    const valid = rows.filter((r) => r.isValid).length;
+    return { all: rows.length, valid, invalid: rows.length - valid };
+  }, [rows]);
 
-  const handleManualEntryChange = useCallback((
-    rowIndex: number,
-    fieldKey: string,
-    value: string
-  ) => {
-    const rowId = `manual-${rowIndex}`;
-    const rowData = { ...(dataRef.current[rowId] || {}), [fieldKey]: value };
-
-    setManualEntryData((prev) => ({ ...prev, [rowId]: rowData }));
-
-    setManualEntryErrors((prevErrors) => {
-      const rowHasAnyValue = Object.values(rowData).some(
-        (v) => v && v.toString().trim() !== ""
-      );
-      if (!rowHasAnyValue) {
-        const next = { ...prevErrors };
-        delete next[rowId];
-        return next;
+  const visibleRows = useCallback(
+    (fitting: number) => {
+      if (filter !== "all") {
+        return [...byIndex].filter(([, r]) => r.isValid === (filter === "valid")).map(([i]) => i);
       }
-      const fieldError = validateField(fieldKey, value, rowIndex, rowData);
-      return {
-        ...prevErrors,
-        [rowId]: {
-          ...(prevErrors[rowId] || {}),
-          [fieldKey]: fieldError || "",
-        },
-      };
-    });
-  }, [validateField]);
+      const last = Math.max(-1, ...Object.keys(data).map(Number));
+      return Array.from({ length: Math.max(fitting, last + 1 + SPARE_ROWS) }, (_, i) => i);
+    },
+    [filter, byIndex, data]
+  );
 
-  const { totalRows, validRows, invalidRows } = useMemo(() => {
-    let total = 0;
-    let valids = 0;
-    let invalids = 0;
+  const errorFor = useCallback(
+    (rowIndex: number, fieldKey: string) => {
+      const error = byIndex.get(rowIndex)?.errors.find((e) => e.field === fieldKey);
+      if (!error) return undefined;
+      // Do not complain about cells the user has not reached yet.
+      if (rowIndex === activeRow && isBlank(data[rowIndex]?.[fieldKey])) return undefined;
+      return error.message;
+    },
+    [byIndex, activeRow, data]
+  );
 
-    Object.keys(manualEntryData).forEach((rowId) => {
-      const rowData = manualEntryData[rowId];
-      const rowErrors = manualEntryErrors[rowId] || {};
-
-      const hasData = Object.values(rowData).some(
-        (v) => v && v.toString().trim() !== ""
-      );
-      if (!hasData) return;
-
-      total++;
-      const hasErrors = Object.values(rowErrors).some((e) => e && e.trim() !== "");
-      if (hasErrors) invalids++;
-      else valids++;
-    });
-
-    return { totalRows: total, validRows: valids, invalidRows: invalids };
-  }, [manualEntryData, manualEntryErrors]);
-
-  const isRowVisible = useCallback((rowIndex: number): boolean => {
-    if (selectedFilter === "all") return true;
-
-    const rowId = `manual-${rowIndex}`;
-    const rowData = manualEntryData[rowId];
-    const rowErrors = manualEntryErrors[rowId] || {};
-
-    const hasData =
-      rowData && Object.values(rowData).some((v) => v && v.toString().trim() !== "");
-    if (!hasData) return false;
-
-    const hasErrors = Object.values(rowErrors).some((e) => e && e.trim() !== "");
-    if (selectedFilter === "valid") return !hasErrors;
-    if (selectedFilter === "invalid") return hasErrors;
-    return true;
-  }, [selectedFilter, manualEntryData, manualEntryErrors]);
-
-  const reset = useCallback(() => {
-    setManualEntryData({});
-    setManualEntryErrors({});
-    setSelectedFilter("all");
+  const change = useCallback((rowIndex: number, fieldKey: string, value: string) => {
+    setData((prev) => ({ ...prev, [rowIndex]: { ...prev[rowIndex], [fieldKey]: value } }));
   }, []);
 
-  return {
-    manualEntryData,
-    manualEntryErrors,
-    selectedFilter,
-    setSelectedFilter,
-    isCalculatingValidation: false,
-    totalRows,
-    validRows,
-    invalidRows,
-    isRowVisible,
-    handleManualEntryChange,
-    reset,
-  };
+  const paste = useCallback(
+    (rowIndex: number, fieldKey: string, text: string) => {
+      const start = fields.findIndex((f) => f.key === fieldKey);
+      const lines = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
+      setData((prev) => {
+        const next = { ...prev };
+        lines.forEach((line, r) => {
+          const target = { ...next[rowIndex + r] };
+          line.split("\t").forEach((cell, c) => {
+            const field = fields[start + c];
+            if (!field) return;
+            let value = cell.trim();
+            if (field.type === "date") {
+              const d = parseFlexibleDate(value, undefined, context?.dateInputOrder);
+              if (d) value = formatDate(d);
+            }
+            if (field.type === "enum") {
+              value = field.enum?.find((e) => e.toLowerCase() === value.toLowerCase()) ?? value;
+            }
+            target[field.key] = value;
+          });
+          next[rowIndex + r] = target;
+        });
+        return next;
+      });
+    },
+    [fields, context?.dateInputOrder]
+  );
+
+  const reset = useCallback(() => {
+    setData({});
+    setFilter("all");
+    setActiveRow(null);
+  }, []);
+
+  return { data, rows, counts, filter, setFilter, visibleRows, errorFor, change, paste, setActiveRow, reset };
 }

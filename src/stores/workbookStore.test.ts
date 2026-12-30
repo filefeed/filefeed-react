@@ -161,4 +161,34 @@ describe("workbookStore", () => {
     store.getState().reset();
     expect(store.getState().aiMappingPending).toBe(false);
   });
+
+  it("checks uniqueness and rules again after an edit, a deletion and a bulk change", async () => {
+    const store = createWorkbookStore();
+    store.getState().setConfig({
+      name: "T",
+      sheets: [{ name: "S", slug: "s", fields: [
+        { key: "id", label: "ID", type: "string", unique: true },
+        { key: "n", label: "N", type: "number", validations: [{ type: "min", value: 1 }] },
+        { key: "e", label: "E", type: "enum", enum: ["A", "B"] },
+      ] }],
+    });
+    store.getState().setImportedData({
+      headers: ["id", "n", "e"],
+      rows: [{ id: "1", n: "5", e: "a" }, { id: "1", n: "0", e: "zz" }, { id: "2", n: "3", e: "zz" }],
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    await store.getState().processOnContinue();
+    const codes = () => store.getState().processedData.map((r) => r.errors.map((e) => e.code).sort().join());
+    expect(codes()).toEqual(["unique", "enum,min,unique", "enum"]);
+    const [a, b, c] = store.getState().processedData.map((r) => r.id);
+    store.getState().updateRowData(b, "n", "7");
+    expect(store.getState().processedData[1].data.n).toBe(7);
+    store.getState().updateRowData(b, "id", "2");
+    expect(codes()).toEqual(["", "enum,unique", "enum,unique"]);
+    store.getState().bulkApplyValueMappings({ e: { zz: "B" } });
+    expect(codes()).toEqual(["", "unique", "unique"]);
+    store.getState().deleteRow(c);
+    expect(codes()).toEqual(["", ""]);
+    expect(a).toBeTruthy();
+  });
 });

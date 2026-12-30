@@ -1,43 +1,180 @@
-/* ── Theme tokens ──────────────────────────────────────────────── */
-.filefeed-workbook {
+/*
+ * Every selector here is prefixed with .filefeed-root at build time
+ * (scripts/styles-plugin.mjs), so nothing reaches the host page.
+ */
+
+/* ── Theme tokens (documented, safe for the host to override) ───── */
+.filefeed-root {
   --ff-bg: #ffffff;
-  --ff-bg-surface: #ffffff;
-  --ff-bg-overlay: rgba(255, 255, 255, 0.02);
-  --ff-text: var(--mantine-color-gray-8);
-  --ff-text-muted: var(--mantine-color-gray-5);
-  --ff-border: var(--mantine-color-gray-3);
-  --ff-header-bg: var(--mantine-color-gray-0);
-  --ff-toast-bg: rgba(0, 0, 0, 0.9);
-  --ff-toast-text: #ffffff;
+  --ff-bg-subtle: #f6f8f9;
+  --ff-bg-hover: #eef1f4;
+  --ff-text: #021526;
+  --ff-text-secondary: #404d59;
+  --ff-text-muted: #5f6d79;
+  --ff-border: rgba(15, 23, 42, 0.12);
+  --ff-primary: #021526;
+  --ff-primary-hover: #1c3042;
+  --ff-primary-text: #ffffff;
+  --ff-accent: #0d40ff;
+  --ff-error: #c92a2a;
+  --ff-error-bg: #fff1f1;
+  --ff-error-border: #f3b5b5;
+  --ff-warning: #a84300;
+  --ff-warning-bg: #fff5ea;
+  --ff-warning-border: #f7cfa4;
+  --ff-success: #1b6e3c;
+  --ff-success-bg: #edf8f0;
+  --ff-success-border: #b4dfc2;
+  --ff-overlay: rgba(2, 21, 38, 0.45);
+
+  color: var(--ff-text);
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: left;
+  letter-spacing: normal;
 }
 
-.filefeed-workbook[data-theme="dark"] {
-  --ff-bg: var(--mantine-color-dark-7);
-  --ff-bg-surface: var(--mantine-color-dark-6);
-  --ff-bg-overlay: rgba(0, 0, 0, 0.15);
-  --ff-text: var(--mantine-color-gray-1);
-  --ff-text-muted: var(--mantine-color-gray-5);
-  --ff-border: var(--mantine-color-dark-4);
-  --ff-header-bg: var(--mantine-color-dark-5);
-  --ff-toast-bg: rgba(255, 255, 255, 0.9);
-  --ff-toast-text: #000000;
+.filefeed-root[data-mantine-color-scheme="dark"] {
+  --ff-bg: #1b1f24;
+  --ff-bg-subtle: #242a31;
+  --ff-bg-hover: #2e353d;
+  --ff-text: #eef1f4;
+  --ff-text-secondary: #c3cbd3;
+  --ff-text-muted: #9aa6b2;
+  --ff-border: rgba(255, 255, 255, 0.15);
+  --ff-primary: #eef1f4;
+  --ff-primary-hover: #ffffff;
+  --ff-primary-text: #021526;
+  --ff-accent: #8aa4ff;
+  --ff-error: #ff9c9c;
+  --ff-error-bg: #3b2225;
+  --ff-error-border: #7a3a3f;
+  --ff-warning: #ffbd7a;
+  --ff-warning-bg: #3a2c1c;
+  --ff-warning-border: #75552f;
+  --ff-success: #8fdcab;
+  --ff-success-bg: #1d3427;
+  --ff-success-border: #35664a;
+  --ff-overlay: rgba(0, 0, 0, 0.65);
 }
 
-/* ── Animations ────────────────────────────────────────────────── */
-@keyframes ff-shimmer {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(100%); }
+/* Hosts often style every button and field on the page. */
+button, input, select, textarea {
+  letter-spacing: normal;
+  text-transform: none;
+  text-shadow: none;
 }
 
-@keyframes ff-spin {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
+/* ── Buttons ────────────────────────────────────────────────────── */
+.ff-btn-primary {
+  background-color: var(--ff-primary);
+  color: var(--ff-primary-text);
+  border: 1px solid transparent;
+}
+.ff-btn-primary:hover:not(:disabled):not([data-disabled]) {
+  background-color: var(--ff-primary-hover);
+  color: var(--ff-primary-text);
+}
+.ff-btn-secondary {
+  background-color: var(--ff-bg);
+  color: var(--ff-text);
+  border: 1px solid var(--ff-border);
+}
+.ff-btn-secondary:hover:not(:disabled):not([data-disabled]) {
+  background-color: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+.ff-btn-danger {
+  background-color: var(--ff-bg);
+  color: var(--ff-error);
+  border: 1px solid var(--ff-error-border);
+}
+.ff-btn-danger:hover:not(:disabled):not([data-disabled]) {
+  background-color: var(--ff-error-bg);
+  color: var(--ff-error);
+}
+.ff-btn-primary:disabled:not([data-loading]),
+.ff-btn-primary[data-disabled]:not([data-loading]),
+.ff-btn-secondary:disabled,
+.ff-btn-secondary[data-disabled],
+.ff-btn-danger:disabled,
+.ff-btn-danger[data-disabled] {
+  background-color: var(--ff-bg-hover);
+  color: var(--ff-text-muted);
+  border-color: transparent;
+  cursor: not-allowed;
+}
+
+/* ── Surfaces of Mantine parts ──────────────────────────────────── */
+.ff-card {
+  background-color: var(--ff-bg);
+  color: var(--ff-text);
+  border-color: var(--ff-border);
+}
+.ff-dropdown {
+  background-color: var(--ff-bg);
+  color: var(--ff-text);
+  border: 1px solid var(--ff-border);
+}
+.ff-input {
+  background-color: var(--ff-bg);
+  color: var(--ff-text);
+  border-color: var(--ff-border);
+}
+.ff-input::placeholder {
+  color: var(--ff-text-muted);
+}
+
+/* ── Grids (manual entry and review) ────────────────────────────── */
+.ff-cell {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--ff-text);
+  font-size: 12.5px;
+  appearance: none;
+}
+.ff-cell:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--ff-text);
+}
+.ff-cell[aria-invalid="true"] {
+  color: var(--ff-error);
+  padding-right: 26px;
+}
+.ff-cell[aria-invalid="true"]:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--ff-error);
+}
+select.ff-cell {
+  cursor: pointer;
+  padding-right: 24px;
+}
+select.ff-cell[aria-invalid="true"] {
+  padding-right: 42px;
+}
+select.ff-cell option {
+  background: var(--ff-bg);
+  color: var(--ff-text);
+}
+.ff-cell:disabled {
+  cursor: default;
+}
+.ff-link {
+  color: var(--ff-text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .filefeed-workbook *,
-  .filefeed-workbook *::before,
-  .filefeed-workbook *::after {
+  .filefeed-root *,
+  .filefeed-root *::before,
+  .filefeed-root *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

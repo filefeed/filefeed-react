@@ -32,15 +32,20 @@ export function useFileImport({
   const autoDetectMetadataRow = config?.processing?.autoDetectMetadataRow;
   const skipRows = config?.processing?.skipRows;
 
+  const latestRef = useRef(0);
+
   const handleFile = useCallback(async (file: File) => {
+    // If a second file is chosen while the first is still being read, the last one wins.
+    const run = ++latestRef.current;
+    const isCurrent = () => mountedRef.current && latestRef.current === run;
     const ext = file.name.toLowerCase();
-    const isCSV = ext.endsWith(".csv");
+    const isCSV = /\.(csv|tsv|txt)$/.test(ext);
     const isExcel = ext.endsWith(".xlsx") || ext.endsWith(".xls");
 
     if (!isCSV && !isExcel) {
       onErrorRef.current?.({
         type: "import",
-        message: "Unsupported file type. Please upload a CSV or Excel file (.csv, .xlsx, .xls)",
+        message: `"${file.name}" is not a supported file. Use .csv, .tsv, .txt, .xlsx or .xls.`,
       });
       return;
     }
@@ -49,7 +54,7 @@ export function useFileImport({
       const sizeMB = (maxFileSize / (1024 * 1024)).toFixed(1);
       onErrorRef.current?.({
         type: "import",
-        message: `File exceeds maximum size of ${sizeMB}MB`,
+        message: `The file is ${(file.size / (1024 * 1024)).toFixed(1)} MB. The limit is ${sizeMB} MB.`,
       });
       return;
     }
@@ -61,28 +66,30 @@ export function useFileImport({
       const data = isCSV
         ? await parseCSV(file, maxRows, parseOptions)
         : await parseExcel(file, maxRows, parseOptions);
-      if (mountedRef.current) {
+      if (isCurrent()) {
         onImportedRef.current(data);
       }
     } catch (error) {
-      if (mountedRef.current) {
+      if (isCurrent()) {
         onErrorRef.current?.({
           type: "import",
-          message: error instanceof Error ? error.message : "Failed to import file",
+          message: error instanceof Error ? error.message : "The file could not be read.",
           originalError: error,
         });
       }
     } finally {
-      if (mountedRef.current) {
+      if (isCurrent()) {
         setIsUploading(false);
       }
     }
-  }, [maxFileSize, maxRows, autoDetectMetadataRow, skipRows]);
+    // skipRows is compared by content, so an inline array does not matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [maxFileSize, maxRows, autoDetectMetadataRow, skipRows?.join()]);
 
   const triggerFilePicker = useCallback(() => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = ".csv,.xlsx,.xls";
+    input.accept = ".csv,.tsv,.txt,.xlsx,.xls";
     input.onchange = async (e) => {
       const file = (e.target as HTMLInputElement).files?.[0];
       if (file) await handleFile(file);

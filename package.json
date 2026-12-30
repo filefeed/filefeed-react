@@ -1,88 +1,104 @@
 {
   "name": "@filefeed/react",
-  "version": "0.1.13",
-  "description": "A powerful data onboarding SDK for importing, mapping, validating, and transforming structured data",
-  "main": "dist/client.js",
-  "module": "dist/client.esm.js",
-  "types": "dist/index.d.ts",
+  "version": "1.0.0",
+  "description": "CSV and Excel importer for React: upload, column mapping, validation and inline fixes, with clean typed rows at the end.",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/client.esm.js",
-      "require": "./dist/client.js"
-    }
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
-    "dist/*.js",
-    "dist/**/*.d.ts",
-    "README.md",
-    "LICENSE"
+    "dist",
+    "CHANGELOG.md",
+    "THIRD_PARTY_NOTICES.md"
   ],
-  "sideEffects": [
-    "**/*.css"
-  ],
+  "sideEffects": false,
   "scripts": {
-    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "lint": "eslint src/",
+    "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\"",
+    "lint": "eslint src/ --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build-lib": "tsc -p tsconfig.lib.json && tsc-alias -p tsconfig.lib.json && rollup -c",
-    "prepublishOnly": "npm run clean && npm run build-lib"
+    "build": "npm run clean && rollup -c && npm run check:dist",
+    "check:dist": "tsc --noEmit --strict --module nodenext --moduleResolution nodenext --lib dom,dom.iterable,esnext dist/index.d.ts dist/index.d.mts",
+    "prepublishOnly": "npm run build"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/FileFeed/filefeed-react.git"
+    "url": "git+https://github.com/filefeed/filefeed-react.git"
   },
-  "homepage": "https://filefeed.io",
+  "homepage": "https://docs.filefeed.io/embedded-importers/react-sdk",
   "bugs": {
-    "url": "https://github.com/FileFeed/filefeed-react/issues"
+    "url": "https://github.com/filefeed/filefeed-react/issues"
   },
   "keywords": [
-    "data-onboarding",
-    "csv-import",
-    "excel-import",
-    "data-validation",
-    "data-mapping",
-    "sdk",
     "react",
+    "csv",
+    "csv-import",
+    "csv-importer",
+    "excel",
+    "excel-import",
+    "xlsx",
+    "file-upload",
+    "data-import",
+    "column-mapping",
+    "data-validation",
     "typescript"
   ],
-  "author": "Filefeed Team",
+  "author": "FileFeed",
   "license": "MIT",
-  "dependencies": {},
   "devDependencies": {
-    "@rollup/plugin-commonjs": "^25.0.7",
-    "@rollup/plugin-node-resolve": "^15.2.3",
-    "@rollup/plugin-terser": "^0.4.4",
-    "@rollup/plugin-typescript": "^11.1.5",
-    "@types/node": "^20.8.0",
+    "@rollup/plugin-node-resolve": "^16.0.0",
+    "@rollup/plugin-terser": "^1.0.0",
+    "@rollup/plugin-typescript": "^12.1.0",
+    "@tabler/icons-react": "^3.35.0",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^24.0.0",
     "@types/papaparse": "^5.3.14",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
     "@typescript-eslint/eslint-plugin": "^8.56.1",
     "@typescript-eslint/parser": "^8.56.1",
-    "autoprefixer": "^10.4.20",
     "eslint": "^9.39.3",
     "eslint-plugin-react-hooks": "^7.0.1",
+    "jsdom": "^31.0.0",
     "postcss": "^8.4.31",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "rollup": "^4.0.0",
-    "rollup-plugin-postcss": "^4.0.2",
-    "tsc-alias": "^1.8.10",
+    "rollup-plugin-dts": "^6.2.1",
     "typescript": "^5.2.0",
-    "vitest": "^4.0.18"
+    "vitest": "^5.0.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "peerDependencies": {
-    "@mantine/core": "^7.3.0",
-    "@tabler/icons-react": "^3.0.0",
-    "jschardet": "^3.0.0",
-    "papaparse": "^5.4.0",
     "react": ">=18.0.0",
-    "react-dom": ">=18.0.0",
-    "xlsx": "^0.18.0",
-    "zustand": "^4.4.0"
+    "react-dom": ">=18.0.0"
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "@mantine/core": "^7.17.8",
+    "@mantine/hooks": "^7.17.8",
+    "jschardet": "^3.1.4",
+    "papaparse": "^5.5.3",
+    "zustand": "^4.5.7 || ^5.0.0"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

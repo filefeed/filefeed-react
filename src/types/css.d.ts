@@ -1,4 +1,4 @@
-declare module "*.css" {
-  const content: string;
-  export default content;
+declare module "virtual:filefeed-styles" {
+  const css: string;
+  export default css;
 }

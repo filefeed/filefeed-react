@@ -18,6 +18,7 @@ import {
   Popover,
   UnstyledButton,
   Tooltip,
+  VisuallyHidden,
 } from "@mantine/core";
 import { IconWand, IconCheck } from "@tabler/icons-react";
 import { MappingInterfaceProps, FieldMapping, FieldConfig } from "../types";
@@ -32,14 +33,13 @@ import {
 } from "../utils/dataProcessing";
 import { headerLooksLikeCode, isExactHeaderMatch } from "../utils/mappingDisplay";
 
-// FileFeed palette. Fonts come from the host's Mantine theme.
 const C = {
-  ink: "#021526",
-  slate: "#404D59",
-  muted: "#667480",
-  blue: "#0D40FF",
-  bg: "#F2F5F7",
-  border: "rgba(15,23,42,0.08)",
+  ink: "var(--ff-text)",
+  slate: "var(--ff-text-secondary)",
+  muted: "var(--ff-text-muted)",
+  blue: "var(--ff-accent)",
+  bg: "var(--ff-bg-hover)",
+  border: "var(--ff-border)",
 } as const;
 
 const ROW_HEIGHT = 44;
@@ -128,7 +128,7 @@ function RequiredTag({ style }: { style?: React.CSSProperties }) {
         border: `1px solid ${C.border}`,
         borderRadius: 4,
         padding: "0 6px",
-        backgroundColor: "#ffffff",
+        backgroundColor: "var(--ff-bg)",
         whiteSpace: "nowrap",
         ...style,
       }}
@@ -163,9 +163,16 @@ function TargetSelect({ header, value, options, fieldByKey, usedBy, origin, onCh
             {checked ? (
               <IconCheck size={14} style={{ color: C.ink, flex: "0 0 auto" }} aria-hidden="true" />
             ) : null}
-            <Text size="sm" c={C.ink} truncate style={{ minWidth: 0 }}>
-              {option.label}
-            </Text>
+            <Box style={{ minWidth: 0 }}>
+              <Text size="sm" c={C.ink} truncate>
+                {option.label}
+              </Text>
+              {field?.description ? (
+                <Text size="xs" c={C.muted} lineClamp={2}>
+                  {field.description}
+                </Text>
+              ) : null}
+            </Box>
             {elsewhere ? (
               <Text size="xs" c={C.muted} truncate style={{ minWidth: 0 }}>
                 now on {elsewhere}
@@ -198,12 +205,11 @@ function TargetSelect({ header, value, options, fieldByKey, usedBy, origin, onCh
         leftSectionWidth={18}
         leftSectionPointerEvents={origin ? "auto" : "none"}
         renderOption={renderOption}
+        classNames={{ input: "ff-input", dropdown: "ff-dropdown" }}
         styles={{
           input: {
             height: 36,
             minHeight: 36,
-            borderColor: C.border,
-            color: isMapped ? C.ink : C.muted,
             paddingRight: selectedRequired ? 104 : undefined,
           },
           section: { color: C.muted },
@@ -220,7 +226,7 @@ function TargetSelect({ header, value, options, fieldByKey, usedBy, origin, onCh
 
 interface TransformPickerProps {
   header: string;
-  current: string | undefined;
+  current: string | null | undefined;
   transformKeys: string[];
   variant: "icon" | "link";
   onChange: (transform: string | null) => void;
@@ -290,7 +296,7 @@ function TransformPicker({ header, current, transformKeys, variant, onChange }: 
       returnFocus
     >
       <Popover.Target>{target}</Popover.Target>
-      <Popover.Dropdown p={4} style={{ border: `1px solid ${C.border}` }}>
+      <Popover.Dropdown p={4} className="ff-dropdown">
         <Box role="listbox" aria-label={`Transform for ${header}`}>
           <TransformOption
             label="No transform"
@@ -365,7 +371,7 @@ interface RowData {
   target: string | null;
   samples: string;
   origin: Origin;
-  transform: string | undefined;
+  transform: string | null | undefined;
   showTransform: boolean;
   options: TargetOption[];
 }
@@ -538,6 +544,10 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
 
   const handleMappingUpdate = useCallback(
     (sourceColumn: string, targetField: string | null) => {
+      const defaultTransformOf = (key: string): Pick<FieldMapping, "transform"> => {
+        const transform = fields.find((f) => f.key === key)?.defaultTransform;
+        return transform ? { transform } : {};
+      };
       userEditedRef.current.add(sourceColumn);
       bump((n) => n + 1);
 
@@ -549,7 +559,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
         }
       }
       newMapping[sourceColumn] = targetField;
-      onMappingChange(newMapping);
+      onMappingChange(newMapping, sourceColumn);
 
       if (onFieldMappingsChange) {
         const base: FieldMapping[] = fieldMappings
@@ -560,15 +570,16 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
           : base;
         const idx = fm.findIndex((m) => m.source === sourceColumn);
         if (idx >= 0) {
-          if (targetField) fm[idx] = { ...fm[idx], target: targetField };
+          // The old transform and value fixes belonged to the old field.
+          if (targetField) fm[idx] = { source: sourceColumn, target: targetField, ...defaultTransformOf(targetField) };
           else fm = fm.filter((_, i) => i !== idx);
         } else if (targetField) {
-          fm.push({ source: sourceColumn, target: targetField });
+          fm.push({ source: sourceColumn, target: targetField, ...defaultTransformOf(targetField) });
         }
         onFieldMappingsChange(fm);
       }
     },
-    [mapping, onMappingChange, fieldMappings, onFieldMappingsChange]
+    [mapping, onMappingChange, fieldMappings, onFieldMappingsChange, fields]
   );
 
   const handleTransformUpdate = useCallback(
@@ -578,7 +589,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
       const idx = current.findIndex((m) => m.source === sourceColumn);
       if (idx < 0) return;
       const updated = [...current];
-      updated[idx] = { ...updated[idx], transform: transformName || undefined };
+      updated[idx] = { ...updated[idx], transform: transformName };
       onFieldMappingsChange(updated);
     },
     [fieldMappings, mapping, onFieldMappingsChange]
@@ -631,7 +642,8 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
     return importedHeaders.map((header) => {
       const target = effectiveMapping[header] || null;
       const fm = currentFieldMappings.find((m) => m.source === header);
-      const transform = fm?.transform;
+      const transform =
+        fm?.transform === undefined && target ? fieldByKey.get(target)?.defaultTransform : fm?.transform;
       let origin: Origin = null;
       if (target && !userEditedRef.current.has(header)) {
         const field = fieldByKey.get(target);
@@ -680,11 +692,11 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
     ) : null;
 
   return (
-    <Box style={{ padding: 16 }} data-ff-part="mapping-step">
+    <Box data-ff-part="mapping-step">
       {/* Top bar */}
       <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
         <Box style={{ minWidth: 180 }}>
-          <Text size="sm" c={C.slate} data-ff-part="mapping-progress">
+          <Text size="sm" c={C.slate} data-ff-part="mapping-progress" aria-live="polite">
             Mapped {mappedTargets} of {fields.length} {fields.length === 1 ? "field" : "fields"}
           </Text>
           <Box
@@ -700,27 +712,26 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
         </Box>
 
         <Group gap="xs">
-          <Button variant="default" size="xs" radius={6} onClick={onBack} styles={{ root: { borderColor: C.border, color: C.ink } }}>
+          <Button size="xs" radius={6} onClick={onBack} className="ff-btn-secondary">
             Back
           </Button>
           {isProcessing ? (
             <Group gap={6}>
               <Loader size="xs" color="gray" />
-              <Text size="xs" c={C.muted}>Processing...</Text>
+              <Text size="xs" c={C.muted}>Processing…</Text>
             </Group>
           ) : null}
           <Button
             size="xs"
             radius={6}
-            variant="filled"
             disabled={isProcessing || aiMappingPending || !continueAllowed}
             data-ff-ai-pending={aiMappingPending || undefined}
             onClick={() => {
               if (continueAllowed) onContinue?.();
             }}
-            styles={{ root: { backgroundColor: C.ink, color: "#ffffff" } }}
+            className="ff-btn-primary"
           >
-            {aiMappingPending ? "Matching columns..." : "Continue"}
+            {aiMappingPending ? "Matching columns…" : "Continue"}
           </Button>
         </Group>
       </Group>
@@ -766,7 +777,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
         <Box
           mt={12}
           data-ff-part="mapping-table"
-          style={{ border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden", backgroundColor: "#ffffff" }}
+          style={{ border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden", backgroundColor: "var(--ff-bg)" }}
         >
           <Box style={{ maxHeight: TABLE_MAX_HEIGHT, overflow: "auto" }}>
             <table
@@ -785,7 +796,6 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
                     <th
                       key={i}
                       scope="col"
-                      aria-label={i === 3 ? "Transform" : undefined}
                       style={{
                         position: "sticky",
                         top: 0,
@@ -793,13 +803,13 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
                         height: 40,
                         padding: "0 12px",
                         textAlign: "left",
-                        backgroundColor: "#ffffff",
+                        backgroundColor: "var(--ff-bg)",
                         borderBottom: `1px solid ${C.border}`,
                         boxSizing: "border-box",
                       }}
                     >
                       <Text size="xs" fw={500} c={C.muted}>
-                        {label}
+                        {label || <VisuallyHidden>Transform</VisuallyHidden>}
                       </Text>
                     </th>
                   ))}

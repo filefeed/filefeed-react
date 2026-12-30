@@ -1,24 +1,46 @@
+"use client";
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useFilefeed } from "../hooks/useFilefeed";
 import type { Filefeed } from "../types/filefeedTypes";
-import { ActionIcon, Modal, Group, Button, Text } from "@mantine/core";
-import { Providers } from "../app/providers";
+import { Button, CloseButton, FocusTrap, Group, Modal, Text } from "@mantine/core";
+import { useFocusReturn } from "@mantine/hooks";
+import { Providers } from "../provider/Providers";
 import { Z_INDEX, LAYOUT } from "../constants";
 
 import FilefeedWorkbook from "./FilefeedWorkbook";
-import type { CreateWorkbookConfig, ProcessingOptions, DataRow, FilefeedWorkbookRef } from "../types";
+import type {
+  CreateWorkbookConfig,
+  DataRow,
+  FieldConfig,
+  FilefeedEvents,
+  FilefeedWorkbookRef,
+  ProcessingOptions,
+  TransformRegistry,
+  ValidationRegistry,
+} from "../types";
 
-type Props<S extends Filefeed.SheetConfig> = {
+export type FilefeedSheetProps<S extends Filefeed.SheetConfig> = {
   config: S;
+  /**
+   * Receives the finished rows, all in one call unless `processing.chunkSize`
+   * is set. Return a promise to keep the importer open until it settles; if it
+   * rejects, the user sees the message and keeps their data.
+   */
   onSubmit?: Filefeed.SubmitHandler<S>;
+  /** Runs on every row before `onSubmit`. Change the record, or return another one. */
   onRecordHook?: (record: Filefeed.TypedRecordAPI<S>) => Filefeed.TypedRecordAPI<S> | void;
   autoCloseOnComplete?: boolean;
   processing?: ProcessingOptions;
+  transformRegistry?: TransformRegistry;
+  validationRegistry?: ValidationRegistry;
+  /** Everything except submission, which goes through `onSubmit`. */
+  events?: Omit<FilefeedEvents, "onWorkbookComplete" | "onSubmitChunk">;
   theme?: "light" | "dark";
   /** Optional URL the SDK can POST to for AI-powered value mapping suggestions. */
   aiSuggestEndpoint?: string;
-  /** Optional URL the SDK can POST to for AI-powered column mapping fallback. */
+  /** Optional URL the SDK can POST to for AI-powered column mapping. */
   aiColumnSuggestEndpoint?: string;
   /** @deprecated Use `processing` instead */
   importOptions?: ProcessingOptions;
@@ -42,26 +64,25 @@ function applyRecordHook<S extends Filefeed.SheetConfig>(
   if (!hook) return rows;
   return rows.map((row) => {
     const rec = makeRecordAPI<S>(row);
-    try {
-      const out = hook(rec);
-      return out ? out.toObject() : rec.toObject();
-    } catch {
-      return rec.toObject();
-    }
+    const out = hook(rec);
+    return (out ?? rec).toObject() as Record<string, unknown>;
   });
 }
 
-export function FilefeedSheet<S extends Filefeed.SheetConfig>({
+export function FilefeedSheet<const S extends Filefeed.SheetConfig>({
   config,
   onSubmit,
   onRecordHook,
   autoCloseOnComplete = true,
   processing,
+  transformRegistry,
+  validationRegistry,
+  events,
   theme,
   aiSuggestEndpoint,
   aiColumnSuggestEndpoint,
   importOptions,
-}: Props<S>) {
+}: FilefeedSheetProps<S>) {
   const { open, portalContainer, closePortal } = useFilefeed();
   const wbRef = useRef<FilefeedWorkbookRef | null>(null);
 
@@ -72,140 +93,137 @@ export function FilefeedSheet<S extends Filefeed.SheetConfig>({
       {
         name: config.name,
         slug: config.slug,
-        fields: config.fields.map((f) => ({ label: f.key, ...f })),
+        fields: config.fields.map((f) => ({ ...f, label: f.label || f.key })) as FieldConfig[],
+        ...(config.pipelineMappings ? { pipelineMappings: config.pipelineMappings } : {}),
         ...(config.mappingConfidenceThreshold != null
           ? { mappingConfidenceThreshold: config.mappingConfidenceThreshold }
           : {}),
       },
     ],
     processing: effectiveProcessing,
+    transformRegistry,
+    validationRegistry,
     aiSuggestEndpoint,
     aiColumnSuggestEndpoint,
-  }), [config.name, config.slug, config.fields, config.mappingConfidenceThreshold, effectiveProcessing, aiSuggestEndpoint, aiColumnSuggestEndpoint]);
+  }), [config, effectiveProcessing, transformRegistry, validationRegistry, aiSuggestEndpoint, aiColumnSuggestEndpoint]);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const isChunked = Boolean(effectiveProcessing?.chunkSize && effectiveProcessing.chunkSize > 0);
+  useFocusReturn({ opened: open });
 
-  const onEscapeRef = useRef<((e: KeyboardEvent) => void) | null>(null);
+  const close = useCallback(() => {
+    setConfirmOpen(false);
+    wbRef.current?.cancelProcessing();
+    closePortal();
+  }, [closePortal]);
+
+  /** Only asks when there is something to lose. */
+  const requestClose = useCallback(() => {
+    if (wbRef.current?.hasData()) setConfirmOpen(true);
+    else close();
+  }, [close]);
 
   useEffect(() => {
-    if (onEscapeRef.current) {
-      window.removeEventListener("keydown", onEscapeRef.current);
-      onEscapeRef.current = null;
-    }
-
-    if (!open) return;
-
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setConfirmOpen(true);
-      }
+    if (!open || confirmOpen) return;
+    // Capture phase, so an open dropdown is still there to be noticed.
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const root = rootRef.current;
+      const target = e.target as HTMLElement | null;
+      if (target !== document.body && !root?.contains(target)) return;
+      if (target?.classList.contains("ff-cell")) return;
+      if (root?.closest(".filefeed-root")?.querySelector('[data-filefeed-popups] :is([role="listbox"], [role="dialog"])')) return;
+      requestClose();
     };
-    onEscapeRef.current = handler;
-    window.addEventListener("keydown", handler);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, confirmOpen, requestClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     return () => {
-      window.removeEventListener("keydown", handler);
-      onEscapeRef.current = null;
+      document.body.style.overflow = previous;
     };
   }, [open]);
 
-  const handleComplete = useCallback((rows: DataRow[]) => {
-    try {
-      const normalized = Array.isArray(rows)
-        ? rows.map((r) => (r && typeof r === "object" && "data" in r ? r.data : r))
-        : [];
-      const transformed = applyRecordHook<S>(normalized as Record<string, unknown>[], onRecordHook);
-      (onSubmit as Filefeed.SubmitHandler<S> | undefined)?.({
-        rows: transformed as Filefeed.RecordFor<S>[],
+  const wbEvents = useMemo<FilefeedEvents>(() => {
+    const deliver = (rows: DataRow[], chunkIndex: number, totalChunks: number) =>
+      onSubmit?.({
+        rows: applyRecordHook<S>(rows.map((r) => r.data), onRecordHook) as Filefeed.RecordFor<S>[],
         slug: config.slug,
+        chunkIndex,
+        totalChunks,
       });
-    } catch (err) {
-      console.error("[Filefeed] onSubmit callback error:", err);
-    }
-    if (autoCloseOnComplete) closePortal();
-  }, [onSubmit, onRecordHook, config.slug, autoCloseOnComplete, closePortal]);
+    return {
+      ...events,
+      ...(isChunked
+        ? { onSubmitChunk: ({ rows, chunkIndex, totalChunks }) => deliver(rows, chunkIndex, totalChunks) }
+        : { onWorkbookComplete: (rows) => deliver(rows, 0, 1) }),
+      onSubmitComplete: () => {
+        events?.onSubmitComplete?.();
+        if (autoCloseOnComplete) closePortal();
+      },
+    };
+  }, [events, onSubmit, onRecordHook, config.slug, isChunked, autoCloseOnComplete, closePortal]);
 
-  const handleChunk = useCallback(async ({ rows }: { rows: DataRow[]; chunkIndex: number; totalChunks: number }) => {
-    const normalized = Array.isArray(rows)
-      ? rows.map((r) => (r && typeof r === "object" && "data" in r ? r.data : r))
-      : [];
-    const transformed = applyRecordHook<S>(normalized as Record<string, unknown>[], onRecordHook);
-    await (onSubmit as Filefeed.SubmitHandler<S> | undefined)?.({
-      rows: transformed as Filefeed.RecordFor<S>[],
-      slug: config.slug,
-    });
-  }, [onSubmit, onRecordHook, config.slug]);
+  if (!open || !portalContainer) return null;
 
-  const handleSubmitComplete = useCallback(() => {
-    if (autoCloseOnComplete) closePortal();
-  }, [autoCloseOnComplete, closePortal]);
-
-  const wbEvents = useMemo(() => ({
-    onWorkbookComplete: handleComplete,
-    onSubmitChunk: handleChunk,
-    onSubmitComplete: handleSubmitComplete,
-  }), [handleComplete, handleChunk, handleSubmitComplete]);
-
-  const inner = (
-    <div
-      onClick={(e) => e.stopPropagation()}
-      style={{
-        position: "fixed",
-        inset: 0,
-        display: "flex",
-        alignItems: "flex-start",
-        justifyContent: "center",
-        zIndex: Z_INDEX.SHEET_OVERLAY,
-        background: "rgba(0,0,0,0.4)",
-        padding: "32px 24px",
-        overflowY: "auto",
-        WebkitOverflowScrolling: "touch",
-      }}
-    >
-      <Providers colorScheme={theme}>
-        <div style={{ position: "relative", width: LAYOUT.SHEET_MODAL_WIDTH, maxWidth: LAYOUT.SHEET_MODAL_MAX_WIDTH, background: "var(--ff-bg-surface, white)", borderRadius: 8, boxShadow: "0 10px 30px rgba(0,0,0,0.2)", margin: "0 auto" }}>
-          <ActionIcon
-            aria-label="Close importer"
-            onClick={(e) => { e.stopPropagation(); setConfirmOpen(true); }}
-            variant="default"
-            size="sm"
-            style={{ position: "absolute", top: 8, right: 8, zIndex: Z_INDEX.SHEET_CLOSE_BTN }}
+  return createPortal(
+    <Providers colorScheme={theme} popups="inside">
+      <FocusTrap active={!confirmOpen} innerRef={rootRef}>
+        <div
+          role="dialog"
+          aria-label={config.name}
+          tabIndex={-1}
+          data-autofocus
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: Z_INDEX.SHEET_OVERLAY,
+            overflowY: "auto",
+            padding: "clamp(8px, 3vw, 32px)",
+            outline: "none",
+            background: "var(--ff-overlay)",
+          }}
+        >
+          <div
+            style={{
+              maxWidth: LAYOUT.SHEET_MODAL_MAX_WIDTH,
+              margin: "0 auto",
+              padding: 12,
+              borderRadius: 12,
+              backgroundColor: "var(--ff-bg-subtle)",
+              boxShadow: "0 10px 30px rgba(0,0,0,0.25)",
+            }}
           >
-            ✕
-          </ActionIcon>
-          <FilefeedWorkbook
-            ref={wbRef}
-            config={wbConfig}
-            events={wbEvents}
-            theme={theme}
-          />
+            <Group justify="space-between" wrap="nowrap" pl={4} pb={10}>
+              <Text fw={600} size="md" truncate>{config.name}</Text>
+              <CloseButton aria-label="Close importer" onClick={requestClose} style={{ color: "var(--ff-text)" }} />
+            </Group>
+            <FilefeedWorkbook ref={wbRef} config={wbConfig} events={wbEvents} theme={theme} />
+          </div>
           <Modal
             opened={confirmOpen}
             onClose={() => setConfirmOpen(false)}
-            title="Close importer?"
+            title="Close the importer?"
             centered
+            withinPortal={false}
             zIndex={Z_INDEX.SHEET_CONFIRM_MODAL}
-            overlayProps={{ opacity: 0.45, blur: 2 }}
+            classNames={{ content: "ff-card", header: "ff-card" }}
           >
-            <Text size="sm" c="gray.7" mb="md">
-              Are you sure you want to close the importer? Unsaved changes will be lost.
-            </Text>
+            <Text size="sm" mb="md">Your data and changes will be lost.</Text>
             <Group justify="flex-end" gap="sm">
-              <Button variant="default" onClick={(e) => { e.stopPropagation(); setConfirmOpen(false); }}>
-                Cancel
-              </Button>
-              <Button color="red" onClick={(e) => { e.stopPropagation(); setConfirmOpen(false); wbRef.current?.cancelProcessing?.(); closePortal(); }}>
-                Close importer
-              </Button>
+              <Button className="ff-btn-secondary" onClick={() => setConfirmOpen(false)}>Keep working</Button>
+              <Button className="ff-btn-danger" onClick={close}>Close importer</Button>
             </Group>
           </Modal>
         </div>
-      </Providers>
-    </div>
+      </FocusTrap>
+    </Providers>,
+    portalContainer
   );
-
-  if (!open || !portalContainer) {
-    return null;
-  }
-
-  return createPortal(inner, portalContainer);
 }

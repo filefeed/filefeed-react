@@ -1,6 +1,4 @@
 import React, { createContext, useCallback, useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
-import { Z_INDEX } from "../constants";
 
 type Ctx = {
   open: boolean;
@@ -11,6 +9,10 @@ type Ctx = {
 
 export const FilefeedContext = createContext<Ctx | null>(null);
 
+/**
+ * Lets a button anywhere below it open the FilefeedSheet next to it. Use one
+ * provider per sheet: `openPortal` opens every sheet inside the same provider.
+ */
 export function FilefeedProvider(props: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
@@ -44,15 +46,6 @@ export function FilefeedProvider(props: { children: React.ReactNode }) {
   return (
     <FilefeedContext.Provider value={value}>
       {props.children}
-      {open && portalContainer
-        ? createPortal(
-            <div
-              id="filefeed-portal-root"
-              style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: Z_INDEX.PORTAL_ROOT }}
-            />,
-            portalContainer
-          )
-        : null}
     </FilefeedContext.Provider>
   );
 }
