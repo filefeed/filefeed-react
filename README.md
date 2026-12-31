@@ -144,6 +144,7 @@ npm test           # unit and component tests
 npm run typecheck
 npm run lint
 npm run build      # writes dist/ and type-checks it the way a consumer would
+npm run check      # all four, as the pull-request check runs them
 ```
 
 ## License

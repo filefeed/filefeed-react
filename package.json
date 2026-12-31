@@ -30,6 +30,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build",
     "build": "npm run clean && rollup -c && npm run check:dist",
     "check:dist": "tsc --noEmit --strict --module nodenext --moduleResolution nodenext --lib dom,dom.iterable,esnext dist/index.d.ts dist/index.d.mts",
     "prepublishOnly": "npm run build"
