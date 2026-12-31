@@ -18,7 +18,5 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
+      # One script, the same on a laptop and here. Add a check to the script, not to this file.
+      - run: npm run check
