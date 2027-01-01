@@ -30,6 +30,7 @@ import type { ProcessingContext } from "../utils/dataProcessing";
 import type { DateOrder } from "../utils/coerce";
 import { createRowReplacer } from "../utils/findReplace";
 import type { FindReplaceRequest, RowReplacer } from "../utils/findReplace";
+import { errorsHeader } from "../utils/errorsFile";
 import { PROCESSING } from "../constants";
 
 interface WorkbookActions {
@@ -294,12 +295,16 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
         isLoading: true,
       });
 
+      // Error messages are never data, however near the header is to a field.
+      const errors = errorsHeader(sheetConfig);
+      const headers = data.headers.filter((h) => h !== errors);
       generateAutoMappingAsync(
-        data.headers,
+        headers,
         sheetConfig.fields,
         sheetConfig.mappingConfidenceThreshold
-      ).then((autoMapping) => {
+      ).then((matched) => {
         if (get().importedData !== data) return;
+        const autoMapping = headers.length < data.headers.length ? { ...matched, [errors]: null } : matched;
         set({
           mappingState: autoMapping,
           pipelineMappings: { fieldMappings: buildFieldMappings(autoMapping, sheetConfig.fields) },

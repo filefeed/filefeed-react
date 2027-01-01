@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CreateWorkbookConfig,
   ImportedData,
 } from "../types";
+import { errorsHeader as errorsHeaderOf } from "../utils/errorsFile";
 import type { SheetPreview } from "../utils/filePreview";
 
 interface UseFileImportArgs {
@@ -18,7 +19,7 @@ export interface FileSource {
   sheets: SheetPreview[];
   /** The limits in force when the file was opened, so that every later read follows the same ones. */
   maxRows?: number;
-  options: { autoDetectMetadataRow?: boolean; skipRows?: number[] };
+  options: { autoDetectMetadataRow?: boolean; skipRows?: number[]; errorsHeader?: string };
 }
 
 export interface SourceChoice {
@@ -55,6 +56,8 @@ export function useFileImport({
   const maxRows = config?.processing?.maxRows;
   const autoDetectMetadataRow = config?.processing?.autoDetectMetadataRow;
   const skipRows = config?.processing?.skipRows;
+  const sheet = config?.sheets?.[0];
+  const errorsHeader = useMemo(() => sheet && errorsHeaderOf(sheet), [sheet]);
 
   const latestRef = useRef(0);
   /** The file behind the imported data. */
@@ -131,7 +134,7 @@ export function useFileImport({
     closePicker();
     await runRead(async (isCurrent) => {
       const { readNewFile } = await import("../utils/fileParsing");
-      const options = { autoDetectMetadataRow, skipRows };
+      const options = { autoDetectMetadataRow, skipRows, errorsHeader };
       const { sheets, sheetName, data, error } = await readNewFile(file, isCSV, maxRows, options);
       if (!isCurrent()) return;
       const opened: FileSource = { file, isCSV, sheets, maxRows, options };
@@ -148,7 +151,7 @@ export function useFileImport({
     });
     // skipRows is compared by content, so an inline array does not matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [closePicker, runRead, setPicker, maxFileSize, maxRows, autoDetectMetadataRow, skipRows?.join()]);
+  }, [closePicker, runRead, setPicker, maxFileSize, maxRows, autoDetectMetadataRow, errorsHeader, skipRows?.join()]);
 
   /** Opens the picker for the file that is imported now. */
   const changeSource = useCallback(

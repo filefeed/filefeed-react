@@ -20,6 +20,8 @@ import {
   type ValueMappingSuggestion,
 } from "../utils/valueMapping";
 import { cellText } from "../utils/findReplace";
+import { downloadCsv } from "../utils/csvFile";
+import { errorRowsTable } from "../utils/errorsFile";
 
 const LINE = "1px solid var(--ff-border)";
 const ROW_H = LAYOUT.REVIEW_ROW_HEIGHT;
@@ -507,6 +509,11 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
   const start = Math.max(0, firstVisible - LAYOUT.REVIEW_OVERSCAN);
   const end = Math.min(rows.length, firstVisible + Math.ceil(viewportHeight / ROW_H) + LAYOUT.REVIEW_OVERSCAN);
 
+  const downloadInvalidRows = () => {
+    const { processedData: latest, config } = store.getState();
+    downloadCsv(errorRowsTable(latest, sheetConfig, columns, config.processing), `${sheetConfig.slug}-errors.csv`);
+  };
+
   const blocked = counts.invalid > 0 && !allowInvalidRows;
   const rowsLabel = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"}`;
 
@@ -536,6 +543,11 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
           >
             Find and replace
           </Button>
+          {counts.invalid > 0 ? (
+            <Button size="xs" className="ff-btn-secondary" onClick={downloadInvalidRows} disabled={readOnly}>
+              Download rows with errors
+            </Button>
+          ) : null}
           {counts.invalid > 0 && !isLoading ? (
             <Button size="xs" className="ff-btn-danger" onClick={deleteInvalidRows} disabled={readOnly}>
               Delete {rowsLabel(counts.invalid)} with errors

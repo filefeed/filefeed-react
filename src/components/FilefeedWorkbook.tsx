@@ -37,6 +37,7 @@ import {
   AI_COLUMN_CONFIDENCE_THRESHOLD,
 } from "../utils/dataProcessing";
 import type { AiColumnSuggestion } from "../utils/dataProcessing";
+import { errorsHeader } from "../utils/errorsFile";
 
 /** Hard cap on the AI column-mapping request; after this the local mapping stands. */
 const AI_COLUMN_TIMEOUT_MS = 12_000;
@@ -297,9 +298,12 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
       }, AI_COLUMN_TIMEOUT_MS);
 
       const headers = importedData.headers;
+      // Error messages that came back with a file are never data, so they are not sent and not mapped.
+      const errors = errorsHeader(currentSheetConfig);
+      const sentHeaders = headers.filter((h) => h !== errors);
       const localMappings: Record<string, string | null> = {};
       const current = store.getState().mappingState;
-      for (const h of headers) localMappings[h] = current[h] ?? null;
+      for (const h of sentHeaders) localMappings[h] = current[h] ?? null;
       const fieldKeys = new Set(currentSheetConfig.fields.map((f) => f.key));
 
       (async () => {
@@ -309,7 +313,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
             headers: { "Content-Type": "application/json" },
             signal: controller.signal,
             body: JSON.stringify({
-              headers,
+              headers: sentHeaders,
               fields: currentSheetConfig.fields.map((f) => ({
                 key: f.key,
                 label: f.label,
@@ -319,13 +323,15 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
                 ...(f.alternativeNames?.length ? { alternativeNames: f.alternativeNames } : {}),
               })),
               localMappings,
-              samples: collectHeaderSamples(headers, importedData.rows),
+              samples: collectHeaderSamples(sentHeaders, importedData.rows),
             }),
           });
           if (!res.ok) return;
           const data = (await res.json()) as { mappings?: AiColumnSuggestion[] };
           if (controller.signal.aborted) return;
-          if (!Array.isArray(data.mappings) || data.mappings.length === 0) return;
+          if (!Array.isArray(data.mappings)) return;
+          const suggestions = data.mappings.filter((s) => s?.source !== errors);
+          if (suggestions.length === 0) return;
           // Still the same import? (the user may have started over meanwhile)
           if (store.getState().importedData !== importedData) return;
 
@@ -337,14 +343,14 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
           const next = applyAiColumnMappings(
             headers,
             local,
-            data.mappings,
+            suggestions,
             fieldKeys,
             AI_COLUMN_CONFIDENCE_THRESHOLD,
             userEditedRef.current
           );
           setMappingBatch(next);
           setAiMappedSources(
-            data.mappings
+            suggestions
               .filter(
                 (s) =>
                   s &&
