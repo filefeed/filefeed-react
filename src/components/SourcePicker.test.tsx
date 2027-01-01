@@ -210,6 +210,28 @@ describe("choosing the sheet", () => {
     expect((await confirm(2, imported)).headers).toEqual(["City", "Zip"]);
   });
 
+  it("starts at the first row of each sheet, and comes back to the row in use", async () => {
+    setup(xlsx({ People: PEOPLE, Places: { rows: [[], ["Cities"], ...PLACES.rows] } }));
+    fireEvent.click(await change());
+    fireEvent.click(row(2));
+    fireEvent.click(sheetChoice("Places"));
+    expect(row(2).checked).toBe(true);
+    fireEvent.click(row(3));
+    fireEvent.click(sheetChoice("People"));
+    expect(row(1).checked).toBe(true);
+  });
+
+  it("reads a sheet that starts in another column", async () => {
+    const shifted = [["Title"], ["Name", "Email"], ["Ann", "ann@x.com"]].map((r) => [null, null, ...r]);
+    const { imported } = setup(xlsx({ People: PEOPLE, Shifted: { rows: shifted, range: "C1:D3" } }));
+    fireEvent.click(await change());
+    fireEvent.click(sheetChoice("Shifted"));
+    fireEvent.click(row(2));
+    expect(await confirm(2, imported)).toMatchObject({
+      headers: ["Name", "Email"], rows: [{ Name: "Ann", Email: "ann@x.com" }], headerRow: 2,
+    });
+  });
+
   it("matches the columns of the new sheet again, with a saved mapping when it fits", async () => {
     const c = config();
     c.sheets[0] = { ...c.sheets[0], pipelineMappings: { fieldMappings: [{ source: "City", target: "name" }] } };
@@ -324,6 +346,12 @@ describe("a default sheet that cannot be imported", () => {
     expect((await confirm(1, imported)).rows).toHaveLength(2);
   });
 
+  it("offers the hidden sheets when no visible one has a value", async () => {
+    const { imported } = setup(xlsx({ Blank: FORMATS_ONLY, Secret: { ...PEOPLE, hidden: true } }));
+    await picker();
+    expect((await confirm(1, imported)).sheetName).toBe("Secret");
+  });
+
   it("gives the error of today when the user closes the picker", async () => {
     const { imported, onError, steps, ref } = setup(xlsx({ Cover: COVER, People: PEOPLE }));
     await picker();
@@ -431,6 +459,18 @@ describe("leaving the picker", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: "Only" })).toBeTruthy());
     expect(sheetChoice("Cover").checked).toBe(true);
     view.unmount();
+  });
+
+  it("stops the read when the user cancels while it runs", async () => {
+    const { imported, onError } = setup(xlsx({ Cover: COVER, People: PEOPLE }));
+    await picker();
+    fireEvent.click(sheetChoice("People"));
+    fireEvent.click(button(/^Use row/));
+    fireEvent.click(button("Cancel"));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(imported).toHaveLength(0);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(button("Enter manually").disabled).toBe(false);
   });
 
   it("says so when the file cannot be read a second time, and keeps what was imported", async () => {
