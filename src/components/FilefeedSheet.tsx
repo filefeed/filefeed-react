@@ -134,11 +134,14 @@ export function FilefeedSheet<const S extends Filefeed.SheetConfig>({
       if (target !== document.body && !root?.contains(target)) return;
       if (target?.classList.contains("ff-cell")) return;
       if (root?.closest(".filefeed-root")?.querySelector('[data-filefeed-popups] :is([role="listbox"], [role="dialog"])')) return;
-      // With the picker of the sheet and header row open, Escape closes only that.
-      const cancelPicker = root?.querySelector<HTMLElement>('[data-ff-part="source-cancel"]');
-      if (cancelPicker) {
+      // With the picker of the sheet and header row open, or the panel of find
+      // and replace, Escape closes only that.
+      const closePanel = root?.querySelector<HTMLElement>(
+        '[data-ff-part="source-cancel"], [data-ff-part="find-replace-close"]'
+      );
+      if (closePanel) {
         e.preventDefault();
-        cancelPicker.click();
+        closePanel.click();
         return;
       }
       requestClose();
