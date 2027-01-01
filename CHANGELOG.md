@@ -5,6 +5,7 @@ This package follows [semantic versioning](https://semver.org).
 ## Unreleased
 
 - **The user can choose the Excel sheet and the header row.** On by default, with no option: a line above the mapping table says what is used, and "Change" opens the file to pick another one. For example, in a file with a title in row 1 and the column names in row 3, the user clicks row 3. `onDataImported` then fires again, and its data now has `sheetName` and `headerRow`.
+- **A template file on the first step.** `processing.templateDownload`, default `true`: the link "Download a template" gives the user a CSV file with the column names the importer expects. For example, `processing={{ templateDownload: false }}` hides the link. It is also hidden while `processing.skipRows` has a row number, because a row added to the template could be a skipped one.
 - **Other names for a field.** `alternativeNames` on a field, default none: a column is matched with each of these names the same way as with the label. For example, `{ key: "dateOfBirth", label: "Date of birth", type: "date", alternativeNames: ["DOB", "Birth date"] }` takes the columns "DOB" and "birth_date". The names are also sent to `aiColumnSuggestEndpoint`. In development, the console warns when two fields share a name.
 
 ## 1.0.0

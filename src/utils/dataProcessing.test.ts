@@ -1,8 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   validateFieldWithRegistry,
   transformValue,
   generateAutoMapping,
+  generateAutoMappingAsync,
   processImportedDataWithMappings,
   defaultTransforms,
   applyNamedTransform,
@@ -283,6 +284,19 @@ describe("generateAutoMapping with alternativeNames", () => {
     ];
     expect(generateAutoMapping(["ГРАД", "#", "%", "$"], fields)).toEqual({ ГРАД: "city", "#": "number", "%": "share", $: null });
     expect(generateAutoMapping(["都市"], fields)).toEqual({ 都市: "city" });
+  });
+
+  it("lets the browser breathe when there are many other names", async () => {
+    const headers = Array.from({ length: 80 }, (_, i) => `Column ${i}`);
+    const fields = (others: number): FieldConfig[] =>
+      Array.from({ length: 40 }, (_, i) => ({
+        key: `f${i}`, label: `Field ${i}`, type: "string", alternativeNames: Array.from({ length: others }, (_, n) => `Column ${i * 40 + n}`),
+      }));
+    const pause = vi.spyOn(globalThis, "setTimeout");
+    await generateAutoMappingAsync(headers, fields(0));
+    expect(pause).not.toHaveBeenCalled();
+    expect(await generateAutoMappingAsync(headers, fields(2))).toEqual(generateAutoMapping(headers, fields(2)));
+    expect(pause).toHaveBeenCalledTimes(1);
   });
 
   it("gives the same mapping as before without other names", () => {

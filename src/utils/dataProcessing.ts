@@ -705,7 +705,8 @@ export const generateAutoMappingAsync = async (
   fields: FieldConfig[],
   confidenceThreshold: number = 0.7
 ): Promise<Record<string, string | null>> => {
-  if (importedHeaders.length * fields.length < AUTO_MAP_YIELD_THRESHOLD) {
+  const names = fields.reduce((n, f) => n + 1 + (f.alternativeNames?.length ?? 0), 0);
+  if (importedHeaders.length * names < AUTO_MAP_YIELD_THRESHOLD) {
     return generateAutoMapping(importedHeaders, fields, confidenceThreshold);
   }
   const match = createHeaderMatcher(fields, confidenceThreshold);

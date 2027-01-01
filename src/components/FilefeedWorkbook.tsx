@@ -518,6 +518,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
                 allowInvalidRows={allowInvalidRows}
                 triggerFilePicker={triggerFilePicker}
                 handleFile={handleFile}
+                offersTemplate={processing?.templateDownload !== false && !processing?.skipRows?.length}
                 manualEntry={manualEntry}
               />
             )}
