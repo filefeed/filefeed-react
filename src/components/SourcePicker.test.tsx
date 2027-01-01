@@ -377,6 +377,62 @@ describe("leaving the picker", () => {
     expect(button("Enter manually").disabled).toBe(false);
   });
 
+  it("forgets it too when the host kept the ref from before", async () => {
+    const { imported, ref } = setup(xlsx({ People: PEOPLE, Places: PLACES }));
+    await change();
+    const kept = ref.current!;
+    fireEvent.click(await change());
+    fireEvent.click(sheetChoice("Places"));
+    fireEvent.click(button(/^Use row/));
+    act(() => kept.reset());
+    await new Promise((r) => setTimeout(r, 100));
+    expect(imported).toHaveLength(1);
+    expect(screen.getByText("Drop your file here")).toBeTruthy();
+  });
+
+  it.each<[string, (view: ReturnType<typeof setup>) => void]>([
+    ["resets the importer", ({ ref }) => ref.current!.reset()],
+    ["removes the importer", ({ unmount }) => unmount()],
+  ])("still reports the error once when the host %s", async (_, leave) => {
+    const view = setup(xlsx({ Cover: COVER, People: PEOPLE }));
+    await picker();
+    expect(view.onError).not.toHaveBeenCalled();
+    act(() => leave(view));
+    expect(view.onError).toHaveBeenCalledTimes(1);
+    expect(view.onError.mock.calls[0][0].message).toBe("The file has column headers but no rows of data.");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("reports nothing after a choice, also when the host resets from onDataImported", async () => {
+    const ref = createRef<FilefeedWorkbookRef>();
+    const onError = vi.fn();
+    const onDataImported = vi.fn(() => ref.current!.reset());
+    render(<FilefeedWorkbook ref={ref} config={config()} events={{ onError, onDataImported }} />);
+    dropFile(xlsx({ Cover: COVER, People: PEOPLE }));
+    await picker();
+    fireEvent.click(sheetChoice("People"));
+    fireEvent.click(button(/^Use row/));
+    await waitFor(() => expect(onDataImported).toHaveBeenCalledTimes(1));
+    await waitFor(noPicker);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("gives way to a file chosen from a dialog that was open already", async () => {
+    const inputs: HTMLInputElement[] = [];
+    vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (this: HTMLInputElement) { inputs.push(this); });
+    const first = xlsx({ Cover: COVER, A: FORMATS_ONLY, B: PLACES, People: PEOPLE });
+    const view = render(<FilefeedWorkbook config={config()} events={{ onError: () => {} }} />);
+    fireEvent.click(button("Choose file"));
+    dropFile(first);
+    await picker();
+    fireEvent.click(sheetChoice("People"));
+    Object.defineProperty(inputs[0], "files", { value: [xlsx({ Cover: COVER, Only: PEOPLE })] });
+    act(() => { inputs[0].dispatchEvent(new Event("change")); });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Only" })).toBeTruthy());
+    expect(sheetChoice("Cover").checked).toBe(true);
+    view.unmount();
+  });
+
   it("says so when the file cannot be read a second time, and keeps what was imported", async () => {
     const { imported, onError } = setup(xlsx({ People: PEOPLE, Places: PLACES }));
     fireEvent.click(await change());

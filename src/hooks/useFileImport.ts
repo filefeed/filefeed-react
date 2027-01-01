@@ -59,7 +59,27 @@ export function useFileImport({
   const latestRef = useRef(0);
   /** The file behind the imported data. */
   const [source, setSource] = useState<FileSource | null>(null);
-  const [picker, setPicker] = useState<SourcePickerState | null>(null);
+  const [picker, setPickerState] = useState<SourcePickerState | null>(null);
+  // The same value, known at once: a host may keep `reset` of the ref across
+  // renders, or call it from inside `onDataImported`.
+  const pickerRef = useRef<SourcePickerState | null>(null);
+  const setPicker = useCallback((next: SourcePickerState | null) => {
+    pickerRef.current = next;
+    setPickerState(next);
+  }, []);
+
+  /** Closes the picker with no choice. The error it stood in for counts from now on. */
+  const closePicker = useCallback(() => {
+    const open = pickerRef.current;
+    if (!open) return;
+    latestRef.current++;
+    setIsUploading(false);
+    setPicker(null);
+    const { failure } = open;
+    if (failure) onErrorRef.current?.({ type: "import", message: failure.message, originalError: failure });
+  }, [setPicker]);
+  // Leaving the importer closes the picker too.
+  useEffect(() => closePicker, [closePicker]);
 
   /** Runs one read of a file. Only the latest one counts. */
   const runRead = useCallback(async (read: (isCurrent: () => boolean) => Promise<void>) => {
@@ -83,7 +103,7 @@ export function useFileImport({
         setIsUploading(false);
       }
     }
-  }, []);
+  }, [setPicker]);
 
   const handleFile = useCallback(async (file: File) => {
     const ext = file.name.toLowerCase();
@@ -107,6 +127,7 @@ export function useFileImport({
       return;
     }
 
+    closePicker();
     await runRead(async (isCurrent) => {
       const { readNewFile } = await import("../utils/fileParsing");
       const options = { autoDetectMetadataRow, skipRows };
@@ -126,21 +147,21 @@ export function useFileImport({
     });
     // skipRows is compared by content, so an inline array does not matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runRead, maxFileSize, maxRows, autoDetectMetadataRow, skipRows?.join()]);
+  }, [closePicker, runRead, setPicker, maxFileSize, maxRows, autoDetectMetadataRow, skipRows?.join()]);
 
   /** Opens the picker for the file that is imported now. */
   const changeSource = useCallback(
     (current: SourceChoice) => {
       if (source) setPicker({ source, current });
     },
-    [source]
+    [source, setPicker]
   );
 
   /** Reads the file of the picker again, from another sheet or header row. */
   const chooseSource = useCallback(
     async (choice: SourceChoice) => {
-      if (!picker) return;
-      const { source: opened, current } = picker;
+      if (!pickerRef.current) return;
+      const { source: opened, current } = pickerRef.current;
       if (current?.sheetName === choice.sheetName && current?.headerRow === choice.headerRow) {
         setPicker(null);
         return;
@@ -155,28 +176,14 @@ export function useFileImport({
         onImportedRef.current(data);
       });
     },
-    [picker, runRead]
+    [runRead, setPicker]
   );
-
-  const stopRead = useCallback(() => {
-    latestRef.current++;
-    setIsUploading(false);
-  }, []);
-
-  const closePicker = useCallback(() => {
-    if (!picker) return;
-    stopRead();
-    setPicker(null);
-    const { failure } = picker;
-    if (failure) onErrorRef.current?.({ type: "import", message: failure.message, originalError: failure });
-  }, [picker, stopRead]);
 
   /** Lets go of the file, for example when the user starts over. */
   const forgetFile = useCallback(() => {
-    if (picker) stopRead();
-    setPicker(null);
+    closePicker();
     setSource(null);
-  }, [picker, stopRead]);
+  }, [closePicker]);
 
   const triggerFilePicker = useCallback(() => {
     const input = document.createElement("input");
