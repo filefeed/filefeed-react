@@ -152,45 +152,70 @@ describe("parseCSV", () => {
 describe("parseCSV with a file above 1 MB", () => {
   /** The file is read in slices of this many characters. */
   const SLICE = 1024 * 1024;
-  const ROW = '"123456","abcdef"\r\n';
+  const ROW = '"1234","abcde"\r\n';
 
-  /** A file whose first slice ends right between `before` and `after`. `line` is the line in the file where `before` starts. */
-  function cutBetween(before: string, after: string, rowsAfter = 1000) {
+  /**
+   * A file with the end of slice number `slice` right between `before` and
+   * `after`. `line` is the line of the file where `before` starts.
+   */
+  function cutBetween(slice: number, before: string, after: string, rowsAfter = 1000) {
     const header = '"a","b"\r\n';
-    const room = SLICE - header.length - before.length;
+    const room = slice * SLICE - header.length - before.length;
     const count = Math.floor(room / ROW.length) - 1;
     const padding = "x".repeat(room - count * ROW.length - '"","b"\r\n'.length);
-    const firstSlice = `${header}"${padding}","b"\r\n${ROW.repeat(count)}${before}`;
-    expect(firstSlice).toHaveLength(SLICE);
-    return { text: firstSlice + after + ROW.repeat(rowsAfter), line: count + 3 };
+    const start = `${header}"${padding}","b"\r\n${ROW.repeat(count)}${before}`;
+    expect(start).toHaveLength(slice * SLICE);
+    // A first slice that would end inside a line end is made one shorter, and the next ones move with it.
+    if (slice > 1) expect(start.startsWith("\r\n", SLICE - 1)).toBe(false);
+    return { text: start + after + ROW.repeat(rowsAfter), line: count + 3 };
   }
 
-  it.each([
-    ["inside the line end", '"1","2"\r', "\n"],
-    ["before the line end", '"1","2"', "\r\n"],
-    ["after the line end", '"1","2"\r\n', ""],
-    ["between a closing quote and a space", '"1"', ' ,"2"\r\n'],
-    ["between a space after a closing quote and the comma", '"1" ', ',"2"\r\n'],
-    ["inside an escaped quote", '"1","2"', '""\r\n'],
-  ])("reads every row when a slice ends %s", async (_, before, after) => {
-    const { text, line } = cutBetween(before, after);
-    const { rows } = await csv(text);
-    expect(rows).toHaveLength(line - 1 + 1000);
-    expect(rows[line - 2]).toEqual({ a: "1", b: after.startsWith('"') ? '2"' : "2" });
-    expect(rows[line - 3]).toEqual({ a: "123456", b: "abcdef" });
-    expect(rows[line - 1]).toEqual({ a: "123456", b: "abcdef" });
+  describe.each([[1], [2]])("at the end of slice %i", (slice) => {
+    it.each([
+      ["inside the line end", '"1","2"\r', "\n"],
+      ["before the line end", '"1","2"', "\r\n"],
+      ["after the line end", '"1","2"\r\n', ""],
+      ["between a closing quote and a space", '"1"', ' ,"2"\r\n'],
+      ["between a space after a closing quote and the comma", '"1" ', ',"2"\r\n'],
+      ["inside an escaped quote", '"1","2"', '""\r\n'],
+    ])("reads every row when it is %s", async (_, before, after) => {
+      const { text, line } = cutBetween(slice, before, after);
+      const { rows } = await csv(text);
+      expect(rows).toHaveLength(line - 1 + 1000);
+      expect(rows[line - 3]).toEqual({ a: "1234", b: "abcde" });
+      expect(rows[line - 2]).toEqual({ a: "1", b: after.startsWith('"') ? '2"' : "2" });
+      expect(rows[line - 1]).toEqual({ a: "1234", b: "abcde" });
+    });
+
+    it.each([
+      ["a stray quote in the row that two slices share", '"1"x', ',"2"\r\n', 1000, 0],
+      ["a stray quote in the row after a cut line end", '"1","2"\r', '\n"1"x,"2"\r\n', 1000, 1],
+      ["an unclosed quote in the row after a cut line end", '"1","2"\r', '\n"1","2\r\n', 1000, 1],
+      ["an unclosed quote in the last row", '"1","2"\r', '\n"1","2', 0, 1],
+    ])("refuses %s, with the right row", async (_, before, after, rowsAfter, offset) => {
+      const { text, line } = cutBetween(slice, before, after, rowsAfter);
+      await expect(csv(text)).rejects.toThrow(
+        `The file could not be read: there is a stray or unclosed quote near row ${line + offset}.`
+      );
+    });
   });
 
+  // Papa Parse guesses the line end from the first 1 MB, and leaves out all text between two quotes.
   it.each([
-    ["a stray quote in the row that two slices share", '"1"x', ',"2"\r\n', 1000, 0],
-    ["a stray quote after a slice that ends inside a line end", '"1","2"\r', '\n"1"x,"2"\r\n', 1000, 1],
-    ["an unclosed quote in the second slice", '"1","2"\r', '\n"1","2\r\n', 1000, 1],
-    ["an unclosed quote in the last row", '"1","2"\r', '\n"1","2', 0, 1],
-  ])("refuses %s, with the right row", async (_, before, after, rowsAfter, offset) => {
-    const { text, line } = cutBetween(before, after, rowsAfter);
-    await expect(csv(text)).rejects.toThrow(
-      `The file could not be read: there is a stray or unclosed quote near row ${line + offset}.`
-    );
+    ["an inch mark in the header", 'Name,Width 5"', (x: string) => `"1${x}","2"`, 50_000, ["1", "2"]],
+    ["a comma in every cell of a semicolon file", 'Smith, J, 5";b', (x: string) => `"x, y, ${x}";"2"`, 50_000, ["x, y,", "2"]],
+    ["one row that fills the first 1 MB", "a,b", (x: string) => `"1${x}","2"`, 0, ["1", "2"]],
+  ])("finds the line end when 1 MB ends inside one, with %s", async (_, header, row, count, values) => {
+    const line = `${row("")}\r\n`;
+    const start = `${header}\r\n${line.repeat(count)}`;
+    const padding = "x".repeat(SLICE + 1 - start.length - line.length);
+    const text = `${start}${row(padding)}\r\n${line.repeat(100)}`;
+    expect(text.slice(SLICE - 1, SLICE + 1)).toBe("\r\n");
+
+    const { rows } = await csv(text);
+    expect(rows).toHaveLength(count + 1 + 100);
+    expect(Object.values(rows[0])).toEqual(count ? values : [`1${padding}`, "2"]);
+    expect(Object.values(rows[rows.length - 1])).toEqual(values);
   });
 });
 

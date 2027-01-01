@@ -147,11 +147,11 @@ export function detectDelimiter(text: string): string {
 const CSV_CHUNK_CHARS = 1024 * 1024;
 
 /**
- * The first quote error that is a fault of the file. When a slice ends just
- * after a closing quote, before the line end or the delimiter is complete,
- * Papa Parse reports a stray quote in the row it did not finish, and reads that
- * row again with the next slice. In a good file that is the only error of the
- * slice, so a file with two is refused at once, without reading the rest.
+ * The first quote error that is a fault of the file. When a slice ends after a
+ * closing quote and the CR of its line end, or a space, Papa Parse reports a
+ * stray quote in the row it did not finish, and reads that row again with the
+ * next slice. In a good file that is the only error of the slice, so a file
+ * with two is refused at once, without reading the rest.
  */
 function findQuoteError({ data, errors }: ParseResult<string[]>) {
   const found = errors.filter((e) => e.type === "Quotes");
@@ -160,14 +160,17 @@ function findQuoteError({ data, errors }: ParseResult<string[]>) {
 
 /** Parses in slices and hands control back between them, so the page stays responsive. */
 function parseCsvText(text: string): Promise<unknown[][]> {
+  // Papa Parse guesses the line end from the first 1 MB. A CR at the end of it, without its LF, can make the guess CR.
+  const cutsLineEnd = text.startsWith("\r\n", CSV_CHUNK_CHARS - 1);
+  const chunkSize = cutsLineEnd ? CSV_CHUNK_CHARS - 1 : CSV_CHUNK_CHARS;
   return new Promise((resolve, reject) => {
     const grid: unknown[][] = [];
     let failed = false;
     const config = {
       header: false,
-      delimiter: detectDelimiter(text),
+      delimiter: detectDelimiter(cutsLineEnd ? text.slice(0, chunkSize) : text),
       skipEmptyLines: false,
-      chunkSize: CSV_CHUNK_CHARS,
+      chunkSize,
       chunk: (result: ParseResult<string[]>, parser: Parser) => {
         const quoteError = findQuoteError(result);
         if (quoteError) {
