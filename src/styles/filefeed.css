@@ -171,6 +171,100 @@ select.ff-cell option {
   text-underline-offset: 2px;
 }
 
+/* ── Picker of the sheet and the header row ─────────────────────── */
+.ff-radio {
+  appearance: auto;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--ff-primary);
+  cursor: inherit;
+}
+.ff-picker-sheets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 120px;
+  margin-top: 12px;
+  overflow: auto;
+}
+.ff-picker-sheet {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--ff-border);
+  border-radius: 6px;
+  background-color: var(--ff-bg);
+  color: var(--ff-text);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.ff-picker-sheet[data-selected] {
+  border-color: var(--ff-text);
+}
+.ff-picker-rows {
+  max-height: 400px;
+  margin-top: 12px;
+  overflow: auto;
+  border: 1px solid var(--ff-border);
+  border-radius: 8px;
+  background-color: var(--ff-bg);
+}
+.ff-picker-rows table {
+  width: 100%;
+  margin: 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+}
+.ff-picker-rows tr {
+  cursor: pointer;
+}
+.ff-picker-rows th,
+.ff-picker-rows td {
+  max-width: 220px;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--ff-border);
+  background-color: var(--ff-bg);
+  color: var(--ff-text);
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ff-picker-rows tr:last-child > * {
+  border-bottom: 0;
+}
+.ff-picker-rows th {
+  position: sticky;
+  left: 0;
+  width: 1%;
+  color: var(--ff-text-muted);
+}
+.ff-picker-rows th label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: inherit;
+}
+.ff-picker-rows tr:hover > *,
+.ff-picker-rows tr[data-state="header"] > * {
+  background-color: var(--ff-bg-hover);
+}
+.ff-picker-rows tr[data-state="header"] > * {
+  font-weight: 600;
+}
+.ff-picker-rows tr[data-state="above"] > td {
+  color: var(--ff-text-muted);
+  text-decoration: line-through;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .filefeed-root *,
   .filefeed-root *::before,

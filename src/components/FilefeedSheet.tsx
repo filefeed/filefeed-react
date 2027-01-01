@@ -134,6 +134,13 @@ export function FilefeedSheet<const S extends Filefeed.SheetConfig>({
       if (target !== document.body && !root?.contains(target)) return;
       if (target?.classList.contains("ff-cell")) return;
       if (root?.closest(".filefeed-root")?.querySelector('[data-filefeed-popups] :is([role="listbox"], [role="dialog"])')) return;
+      // With the picker of the sheet and header row open, Escape closes only that.
+      const cancelPicker = root?.querySelector<HTMLElement>('[data-ff-part="source-cancel"]');
+      if (cancelPicker) {
+        e.preventDefault();
+        cancelPicker.click();
+        return;
+      }
       requestClose();
     };
     window.addEventListener("keydown", onKeyDown, true);

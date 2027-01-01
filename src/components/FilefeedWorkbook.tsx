@@ -24,6 +24,7 @@ import { ImportStep } from "./ImportStep";
 import { ReviewStep } from "./ReviewStep";
 import { Notice } from "./Notice";
 import type { NoticeState } from "./Notice";
+import { SourcePicker, describeSource, focusWithin } from "./SourcePicker";
 import { Providers } from "../provider/Providers";
 
 import { useManualEntry } from "../hooks/useManualEntry";
@@ -170,8 +171,25 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     );
     const resetManual = manualEntry.reset;
 
+    const {
+      isUploading, triggerFilePicker, handleFile,
+      source, picker, changeSource, chooseSource, closePicker, forgetFile,
+    } = useFileImport({
+      config: activeConfig,
+      onImported: (data) => {
+        setNotice(null);
+        userEditedRef.current = new Set();
+        setImportedData(data);
+        setActiveTab("mapping");
+        eventsRef.current?.onDataImported?.(data);
+        if (data.metadataRow) eventsRef.current?.onMetadataRowDetected?.(data.metadataRow);
+      },
+      onError: (err) => reportError("import", err.message, err.originalError),
+    });
+
     const hardResetToImport = useCallback(() => {
       const current = store.getState().config;
+      forgetFile();
       resetStore();
       setConfig(current);
       setActiveTab("import");
@@ -179,7 +197,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
       setNotice(null);
       resetManual();
       eventsRef.current?.onReset?.();
-    }, [store, resetStore, setConfig, resetManual]);
+    }, [store, resetStore, setConfig, resetManual, forgetFile]);
 
     const { submitRows, isSubmitting } = useWorkbookSubmit({
       chunkSize: processing?.chunkSize,
@@ -192,19 +210,6 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
         });
       },
       onError: (message, err) => reportError("submit", message, err),
-    });
-
-    const { isUploading, triggerFilePicker, handleFile } = useFileImport({
-      config: activeConfig,
-      onImported: (data) => {
-        setNotice(null);
-        userEditedRef.current = new Set();
-        setImportedData(data);
-        setActiveTab("mapping");
-        eventsRef.current?.onDataImported?.(data);
-        if (data.metadataRow) eventsRef.current?.onMetadataRowDetected?.(data.metadataRow);
-      },
-      onError: (err) => reportError("import", err.message, err.originalError),
     });
 
     const hasData = importedData !== null || manualEntry.rows.length > 0;
@@ -262,11 +267,10 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
       [setAiMappingPending]
     );
 
-    // Leaving the file (start over, manual entry, unmount) ends the request.
+    // Leaving the file (start over, manual entry, another sheet) ends the request.
     useEffect(() => {
-      if (importedData) return;
       const running = aiInflightRef.current;
-      if (running) {
+      if (running && aiColumnAttemptedRef.current !== importedData) {
         running.abort();
         finishAiMapping(running);
       }
@@ -424,8 +428,26 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     const handleStartManualEntry = useCallback(() => {
       setNotice(null);
       setIsManualEntryMode(true);
+      forgetFile();
       clearImportedData();
-    }, [clearImportedData]);
+    }, [clearImportedData, forgetFile]);
+
+    // ── Sheet and header row ─────────────────────────────────────────
+    const stepRef = useRef<HTMLDivElement | null>(null);
+    const pickerWasOpen = useRef(false);
+    const isPickerOpen = picker !== null;
+    useEffect(() => {
+      if (pickerWasOpen.current && !isPickerOpen) {
+        const step = stepRef.current;
+        focusWithin(step?.querySelector<HTMLElement>('[data-ff-part="source-change"]') ?? step);
+      }
+      pickerWasOpen.current = isPickerOpen;
+    }, [isPickerOpen]);
+
+    const headerRow = importedData?.headerRow;
+    const handleChangeSource = useCallback(() => {
+      if (headerRow !== undefined) changeSource({ sheetName: importedData?.sheetName, headerRow });
+    }, [changeSource, headerRow, importedData?.sheetName]);
 
     const percent = Math.max(0, Math.min(100, Math.round((processingProgress || 0) * 100)));
     if (!currentSheetConfig) return null;
@@ -446,49 +468,59 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
         />
 
         <Card padding="md" radius="md" withBorder className="ff-card">
-          {notice ? <Notice notice={notice} onClose={() => setNotice(null)} /> : null}
-          {activeTab === "mapping" && importedData ? (
-            <MappingInterface
-              importedHeaders={importedData.headers}
-              fields={currentSheetConfig.fields}
-              mapping={mappingState}
-              onMappingChange={handleMappingChange}
-              importedData={importedData}
-              onBack={hardResetToImport}
-              onContinue={handleContinueToReview}
-              fieldMappings={pipelineMappings?.fieldMappings}
-              onFieldMappingsChange={setFieldMappings}
-              transformRegistry={transformRegistry}
-              isProcessing={isLoading}
-              canContinue={canProceedToReview}
-              aiMappingPending={aiMappingPending}
-              allowUnmappedRequired={allowUnmappedRequired}
-              aiMappedSources={aiMappedSources}
-            />
-          ) : activeTab === "review" && importedData ? (
-            <ReviewStep
-              store={store}
-              sheetConfig={currentSheetConfig}
-              onSubmit={() => submit(store.getState().processedData)}
-              onBack={handleBackToMapping}
-              isSubmitting={isSubmitting}
-              allowInvalidRows={allowInvalidRows}
-            />
-          ) : (
-            <ImportStep
-              sheetConfig={currentSheetConfig}
-              isManualEntryMode={isManualEntryMode}
-              onStartManualEntry={handleStartManualEntry}
-              onBack={hardResetToImport}
-              onSubmit={() => submit(manualEntry.rows)}
-              isUploading={isUploading}
-              isSubmitting={isSubmitting}
-              allowInvalidRows={allowInvalidRows}
-              triggerFilePicker={triggerFilePicker}
-              handleFile={handleFile}
-              manualEntry={manualEntry}
-            />
-          )}
+          {picker ? (
+            <SourcePicker {...picker} isReading={isUploading} onChoose={chooseSource} onClose={closePicker} />
+          ) : null}
+          {notice && !picker ? <Notice notice={notice} onClose={() => setNotice(null)} /> : null}
+          {/* The step stays mounted under the picker, so that closing it changes nothing. */}
+          <div ref={stepRef} tabIndex={-1} style={{ outline: "none", display: picker ? "none" : "flex", flexDirection: "column" }}>
+            {activeTab === "mapping" && importedData ? (
+              <MappingInterface
+                // Another sheet or header row starts the step again, like a new file.
+                key={`${importedData.headerRow} ${importedData.sheetName}`}
+                importedHeaders={importedData.headers}
+                fields={currentSheetConfig.fields}
+                mapping={mappingState}
+                onMappingChange={handleMappingChange}
+                importedData={importedData}
+                onBack={hardResetToImport}
+                onContinue={handleContinueToReview}
+                fieldMappings={pipelineMappings?.fieldMappings}
+                onFieldMappingsChange={setFieldMappings}
+                transformRegistry={transformRegistry}
+                isProcessing={isLoading}
+                canContinue={canProceedToReview}
+                aiMappingPending={aiMappingPending}
+                allowUnmappedRequired={allowUnmappedRequired}
+                aiMappedSources={aiMappedSources}
+                sourceSummary={source ? describeSource(source, importedData) : undefined}
+                onChangeSource={handleChangeSource}
+              />
+            ) : activeTab === "review" && importedData ? (
+              <ReviewStep
+                store={store}
+                sheetConfig={currentSheetConfig}
+                onSubmit={() => submit(store.getState().processedData)}
+                onBack={handleBackToMapping}
+                isSubmitting={isSubmitting}
+                allowInvalidRows={allowInvalidRows}
+              />
+            ) : (
+              <ImportStep
+                sheetConfig={currentSheetConfig}
+                isManualEntryMode={isManualEntryMode}
+                onStartManualEntry={handleStartManualEntry}
+                onBack={hardResetToImport}
+                onSubmit={() => submit(manualEntry.rows)}
+                isUploading={isUploading}
+                isSubmitting={isSubmitting}
+                allowInvalidRows={allowInvalidRows}
+                triggerFilePicker={triggerFilePicker}
+                handleFile={handleFile}
+                manualEntry={manualEntry}
+              />
+            )}
+          </div>
         </Card>
 
         {isLoading && isChunkingPlanned && activeTab === "review" && (

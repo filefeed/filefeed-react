@@ -3,11 +3,35 @@ import type {
   CreateWorkbookConfig,
   ImportedData,
 } from "../types";
+import type { SheetPreview } from "../utils/filePreview";
 
 interface UseFileImportArgs {
   config: CreateWorkbookConfig;
   onImported: (data: ImportedData) => void;
   onError?: (error: { type: "import"; message: string; originalError?: unknown }) => void;
+}
+
+/** An opened file: what is in it, and how it was read. The rows are not kept here. */
+export interface FileSource {
+  file: File;
+  isCSV: boolean;
+  sheets: SheetPreview[];
+  /** The limits in force when the file was opened, so that every later read follows the same ones. */
+  maxRows?: number;
+  options: { autoDetectMetadataRow?: boolean; skipRows?: number[] };
+}
+
+export interface SourceChoice {
+  sheetName?: string;
+  headerRow: number;
+}
+
+export interface SourcePickerState {
+  source: FileSource;
+  /** The choice in use. Not set while nothing of the file is imported. */
+  current?: SourceChoice;
+  /** Why the picker opened by itself. Reported when the user closes it with no choice. */
+  failure?: Error;
 }
 
 export function useFileImport({
@@ -33,11 +57,56 @@ export function useFileImport({
   const skipRows = config?.processing?.skipRows;
 
   const latestRef = useRef(0);
+  /** The file behind the imported data. */
+  const [source, setSource] = useState<FileSource | null>(null);
+  const [picker, setPickerState] = useState<SourcePickerState | null>(null);
+  // The same value, known at once: a host may keep `reset` of the ref across
+  // renders, or call it from inside `onDataImported`.
+  const pickerRef = useRef<SourcePickerState | null>(null);
+  const setPicker = useCallback((next: SourcePickerState | null) => {
+    pickerRef.current = next;
+    setPickerState(next);
+  }, []);
 
-  const handleFile = useCallback(async (file: File) => {
+  /** Closes the picker with no choice. The error it stood in for counts from now on. */
+  const closePicker = useCallback(() => {
+    const open = pickerRef.current;
+    if (!open) return;
+    latestRef.current++;
+    setIsUploading(false);
+    setPicker(null);
+    const { failure } = open;
+    if (failure) onErrorRef.current?.({ type: "import", message: failure.message, originalError: failure });
+  }, [setPicker]);
+  // Leaving the importer closes the picker too. Not inside the cleanup: an
+  // `onError` of the host that throws there would take the whole page down.
+  useEffect(() => () => queueMicrotask(closePicker), [closePicker]);
+
+  /** Runs one read of a file. Only the latest one counts. */
+  const runRead = useCallback(async (read: (isCurrent: () => boolean) => Promise<void>) => {
     // If a second file is chosen while the first is still being read, the last one wins.
     const run = ++latestRef.current;
     const isCurrent = () => mountedRef.current && latestRef.current === run;
+    try {
+      setIsUploading(true);
+      await read(isCurrent);
+    } catch (error) {
+      if (isCurrent()) {
+        setPicker(null);
+        onErrorRef.current?.({
+          type: "import",
+          message: error instanceof Error ? error.message : "The file could not be read.",
+          originalError: error,
+        });
+      }
+    } finally {
+      if (isCurrent()) {
+        setIsUploading(false);
+      }
+    }
+  }, [setPicker]);
+
+  const handleFile = useCallback(async (file: File) => {
     const ext = file.name.toLowerCase();
     const isCSV = /\.(csv|tsv|txt)$/.test(ext);
     const isExcel = ext.endsWith(".xlsx") || ext.endsWith(".xls");
@@ -59,32 +128,63 @@ export function useFileImport({
       return;
     }
 
-    try {
-      setIsUploading(true);
-      const { parseCSV, parseExcel } = await import("../utils/fileParsing");
-      const parseOptions = { autoDetectMetadataRow, skipRows };
-      const data = isCSV
-        ? await parseCSV(file, maxRows, parseOptions)
-        : await parseExcel(file, maxRows, parseOptions);
-      if (isCurrent()) {
+    closePicker();
+    await runRead(async (isCurrent) => {
+      const { readNewFile } = await import("../utils/fileParsing");
+      const options = { autoDetectMetadataRow, skipRows };
+      const { sheets, sheetName, data, error } = await readNewFile(file, isCSV, maxRows, options);
+      if (!isCurrent()) return;
+      const opened: FileSource = { file, isCSV, sheets, maxRows, options };
+      if (data) {
+        setSource(opened);
+        setPicker(null);
         onImportedRef.current(data);
+      } else if (isExcel && sheets.some((s) => s.name !== sheetName)) {
+        // The rows may be in another sheet, so the user chooses before this counts as an error.
+        setPicker({ source: opened, failure: error });
+      } else {
+        throw error;
       }
-    } catch (error) {
-      if (isCurrent()) {
-        onErrorRef.current?.({
-          type: "import",
-          message: error instanceof Error ? error.message : "The file could not be read.",
-          originalError: error,
-        });
-      }
-    } finally {
-      if (isCurrent()) {
-        setIsUploading(false);
-      }
-    }
+    });
     // skipRows is compared by content, so an inline array does not matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [maxFileSize, maxRows, autoDetectMetadataRow, skipRows?.join()]);
+  }, [closePicker, runRead, setPicker, maxFileSize, maxRows, autoDetectMetadataRow, skipRows?.join()]);
+
+  /** Opens the picker for the file that is imported now. */
+  const changeSource = useCallback(
+    (current: SourceChoice) => {
+      if (source) setPicker({ source, current });
+    },
+    [source, setPicker]
+  );
+
+  /** Reads the file of the picker again, from another sheet or header row. */
+  const chooseSource = useCallback(
+    async (choice: SourceChoice) => {
+      if (!pickerRef.current) return;
+      const { source: opened, current } = pickerRef.current;
+      if (current?.sheetName === choice.sheetName && current?.headerRow === choice.headerRow) {
+        setPicker(null);
+        return;
+      }
+      await runRead(async (isCurrent) => {
+        const { parseCSV, parseExcel } = await import("../utils/fileParsing");
+        const parse = opened.isCSV ? parseCSV : parseExcel;
+        const data = await parse(opened.file, opened.maxRows, { ...opened.options, ...choice });
+        if (!isCurrent()) return;
+        setSource(opened);
+        setPicker(null);
+        onImportedRef.current(data);
+      });
+    },
+    [runRead, setPicker]
+  );
+
+  /** Lets go of the file, for example when the user starts over. */
+  const forgetFile = useCallback(() => {
+    closePicker();
+    setSource(null);
+  }, [closePicker]);
 
   const triggerFilePicker = useCallback(() => {
     const input = document.createElement("input");
@@ -98,5 +198,8 @@ export function useFileImport({
     input.click();
   }, [handleFile]);
 
-  return { isUploading, triggerFilePicker, handleFile } as const;
+  return {
+    isUploading, triggerFilePicker, handleFile,
+    source, picker, changeSource, chooseSource, closePicker, forgetFile,
+  } as const;
 }
