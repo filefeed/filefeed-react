@@ -156,7 +156,7 @@ export function rowReplacer(state: WorkbookStore, request: FindReplaceRequest): 
     request,
     fields,
     (text, field) => editedValue(field.type === "boolean" ? fromShown(text) : text, field, state),
-    (value) => (value === true ? yes : value === false ? no : cellText(value))
+    (value, field) => (field.type === "boolean" && typeof value === "boolean" ? (value ? yes : no) : cellText(value))
   );
 }
 

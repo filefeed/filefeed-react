@@ -118,7 +118,7 @@ const catalogue = {
   sourceRow: text<{ row: string }>("Headers in row {row}."),
   sourceSheet: text<{ sheet: string; row: string }>('Sheet "{sheet}". Headers in row {row}.'),
   sourceSheets: text<{ sheet: string; position: number; count: number; row: string }>(
-    'Sheet "{sheet}", {position} of {count}. Headers in row {row}.'
+    ({ sheet, position, count, row }) => `Sheet "${sheet}", ${position} of ${count}. Headers in row ${row}.`
   ),
   sourceChange: text("Change"),
   sourceChangeRow: text("Change the header row"),

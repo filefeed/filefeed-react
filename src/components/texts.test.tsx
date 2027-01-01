@@ -2,10 +2,15 @@ import React, { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import FilefeedWorkbook from "./FilefeedWorkbook";
+import { FilefeedSheet } from "./FilefeedSheet";
+import { describeSource } from "./SourcePicker";
 import { ValueMappingStep } from "./ValueMappingStep";
+import { useFilefeed } from "../hooks/useFilefeed";
+import { FilefeedProvider } from "../provider/FilefeedProvider";
 import { TRANSFORM_LABELS, defaultTexts } from "../index";
 import type { FilefeedTexts } from "../index";
-import { createLanguage } from "../texts";
+import { ENGLISH, createLanguage } from "../texts";
+import { createWorkbookStore, rowReplacer } from "../stores/workbookStore";
 import { validateFieldWithRegistry } from "../utils/dataProcessing";
 import { gridToImportedData } from "../utils/fileParsing";
 import type {
@@ -183,6 +188,27 @@ describe("the locale", () => {
     expect(await screen.findByText(size)).toBeTruthy();
   });
 
+  it("reaches the importer inside FilefeedSheet", async () => {
+    const Open = () => {
+      const { openPortal } = useFilefeed();
+      return <button onClick={openPortal}>Import</button>;
+    };
+    const sheet = { name: "Leute", slug: "leute", fields: [{ key: "name", type: "string", label: "Name" }] } as const;
+    render(<FilefeedProvider><Open /><FilefeedSheet config={sheet} texts={GERMAN} locale="de-DE" /></FilefeedProvider>);
+    await click("Import");
+    await screen.findByLabelText("Dateiablage");
+    await toReview(rows);
+    expect(screen.getByRole("button", { name: "1.234 Zeilen senden" })).toBeTruthy();
+  });
+
+  it("does not group what was never grouped", () => {
+    const sheets = Array.from({ length: 1200 }, (_, i) => ({ name: `s${i}`, rows: [], rowCount: 1, columnCount: 1 }));
+    const source = { file: new File([], "a.xlsx"), isCSV: false, sheets, options: {} };
+    expect(describeSource(source, { headers: [], rows: [], sheetName: "s1000", headerRow: 1234 }, ENGLISH)).toBe(
+      'Sheet "s1000", 1001 of 1200. Headers in row 1234.'
+    );
+  });
+
   it("is in the messages of the file errors", () => {
     const read = (locale?: string) => () =>
       gridToImportedData([["A"], ...Array.from({ length: 1234 }, () => ["x"])], { name: "a.csv", type: "csv" }, 1000, {
@@ -291,7 +317,30 @@ describe("the file of rows with errors", () => {
   });
 });
 
+it("are in the second read of a file, after the user picks another header row", async () => {
+  const onDataImported = vi.fn();
+  render(importer({ texts: { ...GERMAN, fileUnnamedColumn: "Spalte {number}" }, events: { onDataImported } }));
+  drop("Liste,\nName,\nAnn,5\n");
+  await click("Change the header row");
+  fireEvent.click(await screen.findByRole("radio", { name: /^Row 2:/ }));
+  await click("Use row 2 as headers");
+  await waitFor(() => expect(onDataImported).toHaveBeenCalledTimes(2));
+  expect(onDataImported.mock.calls.map(([d]) => d.headers)).toEqual([["Liste", "Spalte 2"], ["Name", "Spalte 2"]]);
+});
+
 describe("a yes or no", () => {
+  it("is found as true or false where the grid shows it so, in a column of another type", () => {
+    const store = createWorkbookStore();
+    const fields: FieldConfig[] = [{ key: "n", label: "N", type: "number" }, { key: "b", label: "B", type: "boolean" }];
+    store.getState().setLanguage(createLanguage(GERMAN));
+    store.getState().setConfig({ name: "A", sheets: [{ name: "A", slug: "a", fields }] });
+    const row = { id: "row-0", data: { n: true, b: true }, errors: [], isValid: false };
+    const changes = (find: string) =>
+      rowReplacer(store.getState(), { find, replaceWith: "", match: "cell", fieldKeys: ["n", "b"] })(row);
+    expect([changes("true"), changes("Ja")]).toEqual([{ n: null }, { b: null }]);
+  });
+
+
   it("is shown, found and replaced with the texts of the host app, and stays true or false in the rows", async () => {
     const onWorkbookComplete = vi.fn<(rows: DataRow[]) => void>();
     render(importer({ events: { onWorkbookComplete } }));

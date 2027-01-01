@@ -35,7 +35,7 @@ export function createRowReplacer(
   request: FindReplaceRequest,
   fields: FieldConfig[],
   coerce: (text: string, field: FieldConfig) => unknown,
-  shown: (value: unknown) => string = cellText
+  shown: (value: unknown, field: FieldConfig) => string = cellText
 ): RowReplacer {
   const replace = textReplacer(request);
   const searched = fields.filter((f) => request.fieldKeys.includes(f.key));
@@ -43,7 +43,7 @@ export function createRowReplacer(
     if (!replace) return null;
     let changes: Record<string, unknown> | null = null;
     for (const field of searched) {
-      const text = shown(row.data[field.key]).trim();
+      const text = shown(row.data[field.key], field).trim();
       const next = text && replace(text);
       if (next === text) continue;
       const value = coerce(next, field);
