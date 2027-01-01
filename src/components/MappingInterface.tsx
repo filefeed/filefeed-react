@@ -524,6 +524,8 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
   aiMappingPending = false,
   allowUnmappedRequired = false,
   aiMappedSources,
+  sourceSummary,
+  onChangeSource,
 }) => {
   const isNarrow = useIsNarrow();
   const [showOptional, setShowOptional] = useState(false);
@@ -756,6 +758,27 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
         </Box>
       ) : optionalToggle ? (
         <Box mt={12}>{optionalToggle}</Box>
+      ) : null}
+
+      {sourceSummary ? (
+        <Group gap={8} mt={12} data-ff-part="source">
+          <Text size="sm" c={C.slate} style={{ minWidth: 0, overflowWrap: "anywhere" }}>{sourceSummary}</Text>
+          {onChangeSource ? (
+            <UnstyledButton
+              className="ff-link"
+              fz="sm"
+              aria-label={importedData?.sheetName === undefined ? "Change the header row" : "Change the sheet or header row"}
+              data-ff-part="source-change"
+              // Not `disabled`: the focus comes back here while the new columns are still being matched.
+              aria-disabled={isProcessing || undefined}
+              onClick={() => {
+                if (!isProcessing) onChangeSource();
+              }}
+            >
+              Change
+            </UnstyledButton>
+          ) : null}
+        </Group>
       ) : null}
 
       {/* Mapping table (desktop) or stacked cards (mobile) */}

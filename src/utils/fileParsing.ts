@@ -2,11 +2,20 @@ import Papa from "papaparse";
 import type { ParseLocalConfig, Parser, ParseResult } from "papaparse";
 import type { ImportedData, MetadataRowInfo } from "../types";
 import { decodeText } from "./decodeText";
+import { isEmptyCell, previewOf } from "./filePreview";
+import type { SheetPreview } from "./filePreview";
 
 export interface ParseOptions {
   autoDetectMetadataRow?: boolean;
   skipRows?: number[];
+  /** The sheet to read. Default: the first visible one with something in it. */
+  sheetName?: string;
+  /** The row of the file with the headers. Rows above it are left out. Default: the first row with content. */
+  headerRow?: number;
 }
+
+/** The file was read, but the sheet and header row in use give no rows, or too many. */
+export class UnusableTableError extends Error {}
 
 const RULE_INDICATOR = /\b(only|accept(ed|able)?|correct|format(ting|ted)?|allowed|valid|values?|must|should|required|optional|note|enum|two decimals?|date format|use \w+|enter \w+|provide |if |when )/i;
 
@@ -35,29 +44,30 @@ export function detectMetadataRow(
   return { rowIndex: rows.length - 1, hints };
 }
 
-const isEmptyCell = (v: unknown): boolean =>
-  v === null || v === undefined || (typeof v === "string" && v.trim() === "");
-
 /**
  * Turns the raw grid of a CSV or Excel file into headers and row objects.
- * The first row with any content is the header. Blank rows are dropped,
+ * The first row with any content is the header, unless `headerRow` names
+ * another one. Blank rows are dropped,
  * repeated headers get a suffix, and data in a column without a header is kept
  * under "Column N" instead of being lost.
  */
 export function gridToImportedData(
   grid: unknown[][],
-  file: { name: string; type: "csv" | "excel" },
+  file: { name: string; type: "csv" | "excel"; sheetName?: string },
   maxRows?: number,
   options?: ParseOptions
 ): ImportedData {
   const skip = new Set(options?.skipRows ?? []);
-  const kept = grid.filter((row, i) => !skip.has(i + 1) && row.some((c) => !isEmptyCell(c)));
+  const isKept = (row: unknown[], i: number) => !skip.has(i + 1) && row.some((c) => !isEmptyCell(c));
+  const first = options?.headerRow ?? 1;
+  const headerIndex = grid.findIndex((row, i) => i + 1 >= first && isKept(row, i));
 
-  if (kept.length === 0) throw new Error("The file is empty.");
-  const [headerRow, ...body] = kept;
-  if (body.length === 0) throw new Error("The file has column headers but no rows of data.");
+  if (headerIndex < 0) throw new UnusableTableError("The file is empty.");
+  const headerRow = grid[headerIndex];
+  const body = grid.filter((row, i) => i > headerIndex && isKept(row, i));
+  if (body.length === 0) throw new UnusableTableError("The file has column headers but no rows of data.");
   if (maxRows != null && body.length > maxRows) {
-    throw new Error(
+    throw new UnusableTableError(
       `The file has ${body.length.toLocaleString("en-US")} rows. The limit is ${maxRows.toLocaleString("en-US")}.`
     );
   }
@@ -107,6 +117,8 @@ export function gridToImportedData(
     rows,
     fileName: file.name,
     fileType: file.type,
+    ...(file.sheetName === undefined ? {} : { sheetName: file.sheetName }),
+    headerRow: headerIndex + 1,
     ...(metadataRow ? { metadataRow } : {}),
   };
 }
@@ -170,36 +182,71 @@ function parseCsvText(text: string): Promise<unknown[][]> {
   });
 }
 
-export const parseCSV = async (
-  file: File,
-  maxRows?: number,
-  options?: ParseOptions
-): Promise<ImportedData> => {
+interface RawTable {
+  type: "csv" | "excel";
+  sheetName?: string;
+  grid: unknown[][];
+  previews: (skipped: ReadonlySet<number>) => SheetPreview[];
+}
+
+async function readCsvTable(file: File): Promise<RawTable> {
   const text = await decodeText(new Uint8Array(await readFile(file)));
   const grid = await parseCsvText(text);
-  return gridToImportedData(grid, { name: file.name, type: "csv" }, maxRows, options);
-};
+  return { type: "csv", grid, previews: (skipped) => [previewOf(grid.length, (i) => grid[i], skipped)] };
+}
 
 const EXCEL_IN_MEMORY_LIMIT = 50 * 1024 * 1024;
 
-export const parseExcel = async (
-  file: File,
-  maxRows?: number,
-  options?: ParseOptions
-): Promise<ImportedData> => {
+async function readExcelTable(file: File, sheetName?: string): Promise<RawTable> {
   if (file.size > EXCEL_IN_MEMORY_LIMIT) {
     throw new Error(
       `The Excel file is ${(file.size / (1024 * 1024)).toFixed(1)} MB. The limit is 50 MB. Save it as CSV to import more.`
     );
   }
-  const [{ readExcelGrid }, buffer] = await Promise.all([import("./readExcel"), readFile(file)]);
-  return gridToImportedData(
-    readExcelGrid(new Uint8Array(buffer)),
-    { name: file.name, type: "excel" },
+  const [{ readExcelContent }, buffer] = await Promise.all([import("./readExcel"), readFile(file)]);
+  return { type: "excel", ...readExcelContent(new Uint8Array(buffer), sheetName) };
+}
+
+const toImportedData = (file: File, table: RawTable, maxRows?: number, options?: ParseOptions): ImportedData =>
+  gridToImportedData(
+    table.grid,
+    { name: file.name, type: table.type, sheetName: table.sheetName },
     maxRows,
     options
   );
-};
+
+export const parseCSV = async (file: File, maxRows?: number, options?: ParseOptions): Promise<ImportedData> =>
+  toImportedData(file, await readCsvTable(file), maxRows, options);
+
+export const parseExcel = async (file: File, maxRows?: number, options?: ParseOptions): Promise<ImportedData> =>
+  toImportedData(file, await readExcelTable(file, options?.sheetName), maxRows, options);
+
+export interface FirstRead {
+  /** The sheets the user can choose from. A CSV file counts as one. */
+  sheets: SheetPreview[];
+  /** The sheet that was read. */
+  sheetName?: string;
+  /** Not set when that sheet cannot be imported; `error` then says why. */
+  data?: ImportedData;
+  error?: UnusableTableError;
+}
+
+/** Reads a new file with the default sheet and header row, and notes what else is in it. */
+export async function readNewFile(
+  file: File,
+  isCSV: boolean,
+  maxRows?: number,
+  options?: ParseOptions
+): Promise<FirstRead> {
+  const table = isCSV ? await readCsvTable(file) : await readExcelTable(file);
+  const found = { sheets: table.previews(new Set(options?.skipRows ?? [])), sheetName: table.sheetName };
+  try {
+    return { ...found, data: toImportedData(file, table, maxRows, options) };
+  } catch (error) {
+    if (error instanceof UnusableTableError) return { ...found, error };
+    throw error;
+  }
+}
 
 function readFile(file: File): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {

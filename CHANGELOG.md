@@ -2,6 +2,10 @@
 
 This package follows [semantic versioning](https://semver.org).
 
+## Unreleased
+
+- **The user can choose the Excel sheet and the header row.** On by default, with no option: a line above the mapping table says what is used, and "Change" opens the file to pick another one. For example, in a file with a title in row 1 and the column names in row 3, the user clicks row 3. `onDataImported` then fires again, and its data now has `sheetName` and `headerRow`.
+
 ## 1.0.0
 
 The first stable release. The data you receive is now predictable, the importer no longer affects the page around it, and every step was rebuilt and tested.

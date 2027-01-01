@@ -147,6 +147,10 @@ export interface ImportedData {
   rows: Record<string, unknown>[];
   fileName?: string;
   fileType?: FileType;
+  /** The sheet the rows come from. Excel files only. */
+  sheetName?: string;
+  /** Number of the row in the file that holds the headers, counted from 1. */
+  headerRow?: number;
   metadataRow?: MetadataRowInfo;
 }
 
@@ -303,6 +307,10 @@ export interface MappingInterfaceProps {
    * Used for the small confidence dot next to the target select.
    */
   aiMappedSources?: string[];
+  /** Where the columns come from, for example `Sheet "Employees", 1 of 3. Headers in row 1.` */
+  sourceSummary?: string;
+  /** Called when the user wants another sheet or header row. Needs `sourceSummary`. */
+  onChangeSource?: () => void;
 }
 
 export interface FilefeedWorkbookRef {
