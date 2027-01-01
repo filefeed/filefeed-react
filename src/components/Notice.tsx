@@ -6,7 +6,7 @@ export interface NoticeState {
   message: string;
 }
 
-export function Notice({ notice, onClose }: { notice: NoticeState; onClose: () => void }) {
+export function Notice({ notice, onClose }: { notice: NoticeState; onClose?: () => void }) {
   const { kind, message } = notice;
   return (
     <div
@@ -27,7 +27,9 @@ export function Notice({ notice, onClose }: { notice: NoticeState; onClose: () =
       }}
     >
       <span style={{ overflowWrap: "anywhere" }}>{message}</span>
-      <CloseButton size="sm" aria-label="Dismiss" onClick={onClose} style={{ color: "inherit", flex: "0 0 auto" }} />
+      {onClose ? (
+        <CloseButton size="sm" aria-label="Dismiss" onClick={onClose} style={{ color: "inherit", flex: "0 0 auto" }} />
+      ) : null}
     </div>
   );
 }
