@@ -1,5 +1,6 @@
 import React from "react";
 import { CloseButton } from "@mantine/core";
+import { useLanguage } from "../provider/LanguageContext";
 
 export interface NoticeState {
   kind: "error" | "success";
@@ -8,6 +9,7 @@ export interface NoticeState {
 
 export function Notice({ notice, onClose }: { notice: NoticeState; onClose?: () => void }) {
   const { kind, message } = notice;
+  const { say } = useLanguage();
   return (
     <div
       role={kind === "error" ? "alert" : "status"}
@@ -28,7 +30,7 @@ export function Notice({ notice, onClose }: { notice: NoticeState; onClose?: () 
     >
       <span style={{ overflowWrap: "anywhere" }}>{message}</span>
       {onClose ? (
-        <CloseButton size="sm" aria-label="Dismiss" onClick={onClose} style={{ color: "inherit", flex: "0 0 auto" }} />
+        <CloseButton size="sm" aria-label={say("noticeDismiss")} onClick={onClose} style={{ color: "inherit", flex: "0 0 auto" }} />
       ) : null}
     </div>
   );

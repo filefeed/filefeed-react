@@ -20,8 +20,11 @@ import {
   parseNumber,
 } from "./coerce";
 import type { DateOrder } from "./coerce";
+import { ENGLISH, TRANSFORM_EXAMPLES, TRANSFORM_LABELS } from "../texts";
+import type { Language } from "../texts";
 
 export { formatDate, parseFlexibleDate } from "./coerce";
+export { TRANSFORM_EXAMPLES, TRANSFORM_LABELS } from "../texts";
 
 const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -49,31 +52,6 @@ export const defaultTransforms: TransformRegistry = {
   formatPhoneNumber: (v) =>
     v == null ? v : String(v).replace(/[^0-9]/g, ""),
   formatEmail: (v) => (v == null ? v : String(v).trim().toLowerCase()),
-};
-
-/**
- * Human-readable labels for the built-in transforms. Consumers can extend
- * either dictionary when registering their own transforms; both functions
- * fall back gracefully if a key is missing.
- */
-export const TRANSFORM_LABELS: Record<string, string> = {
-  toLowerCase: "Make lowercase",
-  toUpperCase: "Make UPPERCASE",
-  capitalize: "Capitalize each word",
-  trim: "Trim extra spaces",
-  toNumber: "Treat as number",
-  formatPhoneNumber: "Keep phone digits only",
-  formatEmail: "Clean up email",
-};
-
-export const TRANSFORM_EXAMPLES: Record<string, string> = {
-  toLowerCase: "BARRY → barry",
-  toUpperCase: "barry → BARRY",
-  capitalize: "BARRY EXAMPLE → Barry Example",
-  trim: "  barry   → barry",
-  toNumber: '"1020.50" → 1020.5',
-  formatPhoneNumber: "(077) 1234-5678 → 07712345678",
-  formatEmail: "  JOHN@Example.COM → john@example.com",
 };
 
 export function transformLabel(key: string): string {
@@ -127,8 +105,8 @@ export const getUnmappedRequiredFields = (
 };
 
 /** Row-level error text for a required field the file has no column for. */
-export const unmappedRequiredMessage = (field: FieldConfig): string =>
-  `${field.label || field.key} is required and your file has no column for it`;
+export const unmappedRequiredMessage = (field: FieldConfig, { say }: Language = ENGLISH): string =>
+  say("ruleNoColumn", { label: labelOf(field) });
 
 export const validatePipelineConfig = (
   fields: FieldConfig[],
@@ -173,37 +151,35 @@ export const processImportedDataWithMappings = (
     withInferredDateOrders(globals, importedData.rows, fields, pipeline)
   );
 
-  return applyUniquenessChecks(rows, fields);
+  return applyUniquenessChecks(rows, fields, globals?.language);
 };
 
 
 // Validation utilities
 
-const failsType = (value: unknown, field: FieldConfig, dateFormat: string): string | null => {
+const failsType = (value: unknown, field: FieldConfig, dateFormat: string, { say }: Language): string | null => {
   const label = labelOf(field);
   switch (field.type) {
     case "number":
-      return parseNumber(value) === null ? `${label} must be a valid number` : null;
+      return parseNumber(value) === null ? say("ruleNumber", { label }) : null;
     case "email":
       return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value).trim())
         ? null
-        : `${label} must be a valid email address`;
+        : say("ruleEmail", { label });
     case "date":
-      return readDate(value, dateFormat) === null ? `${label} must be a valid date` : null;
+      return readDate(value, dateFormat) === null ? say("ruleDate", { label }) : null;
     case "boolean":
-      return parseBoolean(value) === null ? `${label} must be true or false` : null;
+      return parseBoolean(value) === null ? say("ruleBoolean", { label }) : null;
     case "phone": {
       const digits = String(value).replace(/[^0-9]/g, "");
-      return digits.length < 7 || digits.length > 15
-        ? `${label} must be a valid phone number (7-15 digits)`
-        : null;
+      return digits.length < 7 || digits.length > 15 ? say("rulePhone", { label }) : null;
     }
     case "enum": {
       if (!field.enum?.length) return null;
       const s = String(value).trim().toLowerCase();
       return field.enum.some((e) => e.toLowerCase() === s)
         ? null
-        : `${label} must be one of: ${field.enum.join(", ")}`;
+        : say("ruleEnum", { label, values: field.enum.join(say("separator")) });
     }
     default:
       return null;
@@ -224,17 +200,20 @@ export const validateFieldWithRegistry = (
 ): ValidationError[] => {
   const errors: ValidationError[] = [];
   const dateFormat = getDateOutputFormat(field.format, globals?.dateOutputFormat);
+  const language = globals?.language ?? ENGLISH;
+  const { say } = language;
+  const label = labelOf(field);
   const add = (message: string, code: ValidationCode) =>
     errors.push({ row: rowIndex, field: field.key, message, severity: "error", code });
 
   const blank = isBlank(value);
   if (blank && field.required) {
-    add(`${labelOf(field)} is required`, "required");
+    add(say("ruleRequired", { label }), "required");
     return errors;
   }
 
   if (!blank) {
-    const typeError = failsType(value, field, dateFormat);
+    const typeError = failsType(value, field, dateFormat, language);
     if (typeError) {
       add(typeError, field.type === "enum" ? "enum" : "type");
       return errors; // Rules on a value of the wrong type only add noise.
@@ -245,27 +224,27 @@ export const validateFieldWithRegistry = (
     if (rule.type === "custom") {
       const fn = registry && rule.name && hasOwn(registry, rule.name) ? registry[rule.name] : undefined;
       if (typeof fn !== "function") continue;
-      const fallback = rule.message || `${labelOf(field)} is not valid`;
+      const fallback = () => rule.message || say("ruleCustom", { label });
       try {
         const res = fn(value, field, rowIndex, rowData, rule.args);
-        if (res === false) add(fallback, "custom");
-        else if (typeof res === "string") add(res || fallback, "custom");
+        if (res === false) add(fallback(), "custom");
+        else if (typeof res === "string") add(res || fallback(), "custom");
         else if (res && typeof res === "object") {
           errors.push({
             row: res.row ?? rowIndex,
             field: res.field ?? field.key,
-            message: res.message || fallback,
+            message: res.message || fallback(),
             severity: res.severity || "error",
             code: "custom",
           });
         }
       } catch {
-        add(rule.message || `${labelOf(field)}: custom validator threw an error`, "custom");
+        add(rule.message || say("ruleCustomFailed", { label }), "custom");
       }
       continue;
     }
     if (blank) continue;
-    const message = validateRule(value, rule, field, dateFormat);
+    const message = validateRule(value, rule, field, dateFormat, language);
     if (message) add(message, rule.type);
   }
 
@@ -288,7 +267,7 @@ export const validateRow = (
         errors.push({
           row: rowIndex,
           field: field.key,
-          message: unmappedRequiredMessage(field),
+          message: unmappedRequiredMessage(field, globals?.language),
           severity: "error",
           code: "unmapped",
         });
@@ -327,7 +306,8 @@ const validateRule = (
   value: unknown,
   rule: ValidationRule,
   field: FieldConfig,
-  dateFormat: string
+  dateFormat: string,
+  { say }: Language
 ): string | null => {
   if (rule.value == null) return null;
   const label = labelOf(field);
@@ -336,31 +316,32 @@ const validateRule = (
     try {
       return getCachedRegex(String(rule.value)).test(String(value))
         ? null
-        : rule.message || `${label} is not in the expected format`;
+        : rule.message || say("ruleRegex", { label });
     } catch {
-      return `Invalid regex pattern: ${rule.value}`;
+      return say("ruleRegexInvalid", { pattern: String(rule.value) });
     }
   }
 
   const isMin = rule.type === "min";
+  const place = { label, limit: rule.value };
   let actual: number | undefined;
   let limit: number | undefined;
-  let fallback = `${label} must be ${isMin ? "at least" : "at most"} ${rule.value}`;
+  let fallback = () => say(isMin ? "ruleMin" : "ruleMax", place);
   if (field.type === "number") {
     actual = parseNumber(value) ?? undefined;
     limit = Number(rule.value);
   } else if (field.type === "date") {
     actual = readDate(value, dateFormat)?.getTime();
     limit = parseFlexibleDate(rule.value)?.getTime();
-    fallback = `${label} must be ${isMin ? "on or after" : "on or before"} ${rule.value}`;
+    fallback = () => say(isMin ? "ruleMinDate" : "ruleMaxDate", { label, limit: String(rule.value) });
   } else if (isTextType(field.type)) {
     actual = String(value).length;
     limit = Number(rule.value);
-    fallback += " characters";
+    fallback = () => say(isMin ? "ruleMinLength" : "ruleMaxLength", place);
   }
   if (actual === undefined || limit === undefined || Number.isNaN(limit)) return null;
   const ok = isMin ? actual >= limit : actual <= limit;
-  return ok ? null : rule.message || fallback;
+  return ok ? null : rule.message || fallback();
 };
 
 // Data transformation utilities
@@ -374,6 +355,8 @@ export interface ProcessingContext {
   dateOrders?: Record<string, DateOrder>;
   /** Fixes the user made in the review step: field key -> value -> allowed value. */
   valueMappings?: Record<string, Record<string, string>>;
+  /** The texts of the messages. Default English. */
+  language?: Language;
 }
 
 export function getDateOutputFormat(format?: unknown, fallback?: string): string {
@@ -564,7 +547,11 @@ export const sourceRowIndex = (row: DataRow, fallback: number): number => {
  * Apply uniqueness checks across all processed rows.
  * Returns a new array with errors appended to duplicate rows.
  */
-export const applyUniquenessChecks = (rows: DataRow[], fields: FieldConfig[]): DataRow[] => {
+export const applyUniquenessChecks = (
+  rows: DataRow[],
+  fields: FieldConfig[],
+  { say }: Language = ENGLISH
+): DataRow[] => {
   const uniqueFields = fields.filter((f) => f.unique);
   if (uniqueFields.length === 0) return rows;
 
@@ -586,7 +573,7 @@ export const applyUniquenessChecks = (rows: DataRow[], fields: FieldConfig[]): D
           const error: ValidationError = {
             row: sourceRowIndex(result[rowIdx], rowIdx),
             field: f.key,
-            message: `${labelOf(f)} must be unique. Duplicate value '${key}' found`,
+            message: say("ruleUnique", { label: labelOf(f), value: key }),
             severity: "error",
             code: "unique",
           };

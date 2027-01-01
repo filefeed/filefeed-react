@@ -4,32 +4,36 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { Button, Group, Text } from "@mantine/core";
 import type { FileSource, SourceChoice, SourcePickerState } from "../hooks/useFileImport";
 import type { ImportedData } from "../types";
+import { useLanguage } from "../provider/LanguageContext";
+import type { Language } from "../texts";
 import { rowsBelow } from "../utils/filePreview";
 import type { PreviewRow, SheetPreview } from "../utils/filePreview";
 import { Notice } from "./Notice";
 
-const count = (n: number): string => n.toLocaleString("en-US");
-
 /** One line that says which part of the file is imported. */
-export function describeSource({ sheets }: FileSource, data: ImportedData): string {
-  const headers = `Headers in row ${data.headerRow}.`;
-  if (data.sheetName === undefined) return headers;
-  const position = sheets.findIndex((s) => s.name === data.sheetName) + 1;
-  return `Sheet "${data.sheetName}"${sheets.length > 1 ? `, ${position} of ${sheets.length}` : ""}. ${headers}`;
+export function describeSource({ sheets }: FileSource, data: ImportedData, { say }: Language): string {
+  const row = String(data.headerRow);
+  const sheet = data.sheetName;
+  if (sheet === undefined) return say("sourceRow", { row });
+  if (sheets.length <= 1) return say("sourceSheet", { sheet, row });
+  return say("sourceSheets", { sheet, position: sheets.findIndex((s) => s.name === sheet) + 1, count: sheets.length, row });
 }
 
 /** Why this header row cannot be imported, or null when it can. */
-function whyNot(sheet: SheetPreview, headerRow: number, maxRows?: number): string | null {
-  const rows = rowsBelow(sheet, headerRow);
-  if (rows === 0) return `There are no rows of data below row ${headerRow}.`;
-  if (maxRows != null && rows > maxRows) {
-    return `There are ${count(rows)} rows below row ${headerRow}. The limit is ${count(maxRows)}.`;
-  }
+function whyNot(sheet: SheetPreview, headerRow: number, { say }: Language, maxRows?: number): string | null {
+  const count = rowsBelow(sheet, headerRow);
+  const row = String(headerRow);
+  if (count === 0) return say("pickerNoRows", { row });
+  if (maxRows != null && count > maxRows) return say("pickerTooManyRows", { count, row, limit: maxRows });
   return null;
 }
 
 /** Enough of a row to recognize it when it is read aloud. */
-const spoken = (row: PreviewRow): string => `Row ${row.number}: ${row.cells.filter(Boolean).slice(0, 6).join(", ")}`;
+const spoken = (row: PreviewRow, { say }: Language): string =>
+  say("pickerRow", {
+    row: String(row.number),
+    values: row.cells.filter(Boolean).slice(0, 6).join(say("separator")),
+  });
 
 /** Moves the focus there, unless the user is busy somewhere else on the page. */
 export function focusWithin(target: HTMLElement | null | undefined): void {
@@ -47,6 +51,8 @@ export interface SourcePickerProps extends SourcePickerState {
 /** Lets the user say which sheet to import and which row holds the headers. */
 export function SourcePicker({ source, current, failure, isReading, onChoose, onClose }: SourcePickerProps) {
   const { sheets, maxRows } = source;
+  const language = useLanguage();
+  const { say } = language;
   const id = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
 
@@ -57,7 +63,7 @@ export function SourcePicker({ source, current, failure, isReading, onChoose, on
   });
   const sheet = sheets[sheetIndex];
   const [headerRow, setHeaderRow] = useState(current?.headerRow ?? sheet.rows[0].number);
-  const problem = whyNot(sheet, headerRow, maxRows);
+  const problem = whyNot(sheet, headerRow, language, maxRows);
 
   useEffect(() => {
     focusWithin(panelRef.current?.querySelector<HTMLInputElement>("tr input:checked"));
@@ -70,7 +76,8 @@ export function SourcePicker({ source, current, failure, isReading, onChoose, on
   };
 
   const shownColumns = Math.max(...sheet.rows.map((r) => r.cells.length));
-  const what = source.isCSV ? "file" : "sheet";
+  const moreRows = sheet.rowCount > sheet.rows.length;
+  const moreColumns = sheet.columnCount > shownColumns;
 
   return (
     <div
@@ -90,14 +97,14 @@ export function SourcePicker({ source, current, failure, isReading, onChoose, on
     >
       {failure ? <Notice notice={{ kind: "error", message: failure.message }} /> : null}
       <Text id={`${id}-title`} size="sm" fw={600}>
-        {sheets.length > 1 ? "Choose the sheet and the header row" : "Choose the header row"}
+        {say(sheets.length > 1 ? "pickerSheetTitle" : "pickerRowTitle")}
       </Text>
       <Text size="sm" c="var(--ff-text-muted)" mt={2}>
-        The header row holds the column names. Rows above it are not imported.
+        {say("pickerHelp")}
       </Text>
 
       {sheets.length > 1 ? (
-        <div role="radiogroup" aria-label="Sheet" className="ff-picker-sheets">
+        <div role="radiogroup" aria-label={say("pickerSheets")} className="ff-picker-sheets">
           {sheets.map((s, i) => (
             <label key={i} className="ff-picker-sheet" data-selected={i === sheetIndex || undefined}>
               <input
@@ -113,11 +120,11 @@ export function SourcePicker({ source, current, failure, isReading, onChoose, on
           ))}
         </div>
       ) : sheet.name !== undefined ? (
-        <Text size="sm" mt={12} style={{ overflowWrap: "anywhere" }}>{`Sheet "${sheet.name}"`}</Text>
+        <Text size="sm" mt={12} style={{ overflowWrap: "anywhere" }}>{say("pickerSheet", { sheet: sheet.name })}</Text>
       ) : null}
 
-      <div role="radiogroup" aria-label="Header row" className="ff-picker-rows">
-        <table aria-label={`First rows of the ${what}`}>
+      <div role="radiogroup" aria-label={say("pickerRows")} className="ff-picker-rows">
+        <table aria-label={say(source.isCSV ? "pickerFileTable" : "pickerSheetTable")}>
           <tbody>
             {sheet.rows.map((row) => (
               <tr
@@ -136,7 +143,7 @@ export function SourcePicker({ source, current, failure, isReading, onChoose, on
                       type="radio"
                       className="ff-radio"
                       name={`${id}-row`}
-                      aria-label={spoken(row)}
+                      aria-label={spoken(row, language)}
                       checked={row.number === headerRow}
                       disabled={isReading}
                       onChange={() => setHeaderRow(row.number)}
@@ -152,21 +159,17 @@ export function SourcePicker({ source, current, failure, isReading, onChoose, on
           </tbody>
         </table>
       </div>
-      {sheet.columnCount > shownColumns || sheet.rowCount > sheet.rows.length ? (
+      {moreColumns || moreRows ? (
         <Text size="xs" c="var(--ff-text-muted)" mt={6}>
-          {sheet.rowCount > sheet.rows.length
-            ? `The first ${sheet.rows.length} of ${count(sheet.rowCount)} rows with content.`
-            : ""}
-          {sheet.columnCount > shownColumns
-            ? ` The first ${shownColumns} of ${count(sheet.columnCount)} columns.`
-            : ""}
+          {moreRows ? say("pickerMoreRows", { shown: sheet.rows.length, count: sheet.rowCount }) : ""}
+          {moreColumns ? ` ${say("pickerMoreColumns", { shown: shownColumns, count: sheet.columnCount })}` : ""}
         </Text>
       ) : null}
 
       <Group justify="flex-end" gap="xs" mt={12}>
         <Text id={`${id}-problem`} role="status" size="sm" c="var(--ff-error)">{problem}</Text>
         <Button size="xs" radius={6} className="ff-btn-secondary" data-ff-part="source-cancel" onClick={onClose}>
-          Cancel
+          {say("pickerCancel")}
         </Button>
         <Button
           size="xs"
@@ -179,7 +182,7 @@ export function SourcePicker({ source, current, failure, isReading, onChoose, on
             if (!isReading) onChoose({ sheetName: sheet.name, headerRow });
           }}
         >
-          {`Use row ${headerRow} as headers`}
+          {say("pickerConfirm", { row: String(headerRow) })}
         </Button>
       </Group>
     </div>

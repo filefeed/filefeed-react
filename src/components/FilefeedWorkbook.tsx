@@ -26,6 +26,7 @@ import { Notice } from "./Notice";
 import type { NoticeState } from "./Notice";
 import { SourcePicker, describeSource, focusWithin } from "./SourcePicker";
 import { Providers } from "../provider/Providers";
+import { LanguageContext, useLanguage, useLanguageOf } from "../provider/LanguageContext";
 
 import { useManualEntry } from "../hooks/useManualEntry";
 import { useFileImport } from "../hooks/useFileImport";
@@ -56,6 +57,8 @@ interface ErrorBoundaryState {
 }
 
 class FilefeedErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  static contextType = LanguageContext;
+  declare context: React.ContextType<typeof LanguageContext>;
   state: ErrorBoundaryState = { hasError: false };
 
   static getDerivedStateFromError(): ErrorBoundaryState {
@@ -69,11 +72,12 @@ class FilefeedErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryS
 
   render() {
     if (this.state.hasError) {
+      const { say } = this.context;
       return (
         <div role="alert" style={{ padding: 32, textAlign: "center" }}>
-          <p>Something went wrong in the importer.</p>
+          <p>{say("crashMessage")}</p>
           <button type="button" onClick={() => this.setState({ hasError: false })}>
-            Try again
+            {say("crashRetry")}
           </button>
         </div>
       );
@@ -97,6 +101,8 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     const [activeTab, setActiveTab] = useState<Step>("import");
     const [isManualEntryMode, setIsManualEntryMode] = useState(false);
     const [notice, setNotice] = useState<NoticeState | null>(null);
+    const language = useLanguage();
+    const { say } = language;
 
     // Always the latest handlers, without re-rendering the steps when a host
     // passes a new object on every render.
@@ -116,6 +122,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     const {
       setConfig,
       setRegistries,
+      setLanguage,
       setImportedData,
       setMappingBatch,
       clearImportedData,
@@ -134,6 +141,9 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
       setNotice({ kind: "error", message });
       eventsRef.current?.onError?.({ type, message, originalError });
     }, []);
+
+    // First of the effects, so that the others work with the new texts.
+    useEffect(() => setLanguage(language), [language, setLanguage]);
 
     // ── Config changes ───────────────────────────────────────────────
     // Compared by content, so an inline config object does not reset anything.
@@ -161,8 +171,12 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
 
     // ── Hooks ────────────────────────────────────────────────────────
     const manualContext = useMemo(
-      () => ({ dateOutputFormat: processing?.dateOutputFormat, dateInputOrder: processing?.dateInputOrder }),
-      [processing]
+      () => ({
+        dateOutputFormat: processing?.dateOutputFormat,
+        dateInputOrder: processing?.dateInputOrder,
+        language,
+      }),
+      [processing, language]
     );
     const manualEntry = useManualEntry(
       currentSheetConfig?.fields ?? NO_FIELDS,
@@ -186,6 +200,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
         if (data.metadataRow) eventsRef.current?.onMetadataRowDetected?.(data.metadataRow);
       },
       onError: (err) => reportError("import", err.message, err.originalError),
+      language,
     });
 
     const hardResetToImport = useCallback(() => {
@@ -205,12 +220,10 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
       eventsRef,
       onComplete: (count) => {
         hardResetToImport();
-        setNotice({
-          kind: "success",
-          message: `${count.toLocaleString("en-US")} ${count === 1 ? "row" : "rows"} submitted.`,
-        });
+        setNotice({ kind: "success", message: say("submitDone", { count }) });
       },
       onError: (message, err) => reportError("submit", message, err),
+      language,
     });
 
     const hasData = importedData !== null || manualEntry.rows.length > 0;
@@ -299,7 +312,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
 
       const headers = importedData.headers;
       // Error messages that came back with a file are never data, so they are not sent and not mapped.
-      const errors = errorsHeader(currentSheetConfig);
+      const errors = errorsHeader(currentSheetConfig, language);
       const sentHeaders = headers.filter((h) => h !== errors);
       const localMappings: Record<string, string | null> = {};
       const current = store.getState().mappingState;
@@ -373,7 +386,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
           finishAiMapping(controller);
         }
       })();
-    }, [aiColumnEndpoint, importedData, currentSheetConfig, isLoading, setMappingBatch, setAiMappingPending, finishAiMapping, store]);
+    }, [aiColumnEndpoint, importedData, currentSheetConfig, isLoading, setMappingBatch, setAiMappingPending, finishAiMapping, store, language]);
 
     // Abort a pending AI request when the workbook unmounts.
     useEffect(
@@ -403,7 +416,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
           if (finished) eventsRef.current?.onValidationComplete?.(store.getState().validationErrors);
           return finished;
         } catch (err) {
-          reportError("processing", err instanceof Error ? err.message : "The file could not be processed.", err);
+          reportError("processing", err instanceof Error ? err.message : say("fileNotProcessed"), err);
           return false;
         }
       };
@@ -413,7 +426,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
       } else if (await run()) {
         setActiveTab("review");
       }
-    }, [isChunkingPlanned, processOnContinue, reportError, store]);
+    }, [isChunkingPlanned, processOnContinue, reportError, store, say]);
 
     // ── Submit handlers ──────────────────────────────────────────────
     const submit = useCallback(
@@ -464,7 +477,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
         className={`filefeed-workbook ${className || ""}`}
         data-theme={theme}
         role="region"
-        aria-label="Data import"
+        aria-label={say("importerLabel")}
         style={{ position: "relative" }}
       >
         <LoadingOverlay
@@ -500,7 +513,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
                 aiMappingPending={aiMappingPending}
                 allowUnmappedRequired={allowUnmappedRequired}
                 aiMappedSources={aiMappedSources}
-                sourceSummary={source ? describeSource(source, importedData) : undefined}
+                sourceSummary={source ? describeSource(source, importedData, language) : undefined}
                 onChangeSource={handleChangeSource}
               />
             ) : activeTab === "review" && importedData ? (
@@ -548,7 +561,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
               zIndex: Z_INDEX.PROGRESS_TOAST,
             }}
           >
-            Processing {percent}%
+            {say("reviewProgress", { percent })}
           </div>
         )}
       </div>
@@ -581,8 +594,10 @@ FilefeedWorkbookInner.displayName = "FilefeedWorkbookInner";
 const FilefeedWorkbook = forwardRef<FilefeedWorkbookRef, FilefeedSDKProps>(
   (props, ref) => {
     const config = useMemo(() => withLabels(props.config), [props.config]);
+    const language = useLanguageOf(props);
     const [store] = useState<StoreApi<WorkbookStore>>(() => {
       const created = createWorkbookStore();
+      created.getState().setLanguage(language);
       created.getState().setConfig(config);
       return created;
     });
@@ -590,11 +605,13 @@ const FilefeedWorkbook = forwardRef<FilefeedWorkbookRef, FilefeedSDKProps>(
       props.events?.onError?.({ type: "processing", message: err.message, originalError: err });
     }, [props.events]);
     return (
-      <FilefeedErrorBoundary onError={handleBoundaryError}>
-        <Providers colorScheme={props.theme}>
-          <FilefeedWorkbookInner ref={ref} {...props} config={config} store={store} />
-        </Providers>
-      </FilefeedErrorBoundary>
+      <LanguageContext.Provider value={language}>
+        <FilefeedErrorBoundary onError={handleBoundaryError}>
+          <Providers colorScheme={props.theme}>
+            <FilefeedWorkbookInner ref={ref} {...props} config={config} store={store} />
+          </Providers>
+        </FilefeedErrorBoundary>
+      </LanguageContext.Provider>
     );
   }
 );

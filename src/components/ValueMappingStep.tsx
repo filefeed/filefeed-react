@@ -25,12 +25,14 @@ import {
 } from "@tabler/icons-react";
 import { Z_INDEX } from "../constants";
 import { Providers } from "../provider/Providers";
+import { LanguageContext, useLanguage, useLanguageOf } from "../provider/LanguageContext";
+import type { LanguageProps } from "../provider/LanguageContext";
 import type { UniqueValueBucket, ValueMappingSuggestion } from "../utils/valueMapping";
 import { suggestValueMapping } from "../utils/valueMapping";
 
 const selectComboboxProps = { withinPortal: true, zIndex: Z_INDEX.SELECT_COMBOBOX } as const;
 
-export interface ValueMappingStepProps {
+export interface ValueMappingStepProps extends LanguageProps {
   buckets: UniqueValueBucket[];
   initialMappings?: Record<string, Record<string, string>>;
   onChange: (mappings: Record<string, Record<string, string>>) => void;
@@ -64,11 +66,10 @@ function buildInitialState(
   return state;
 }
 
-function confidenceTone(c: number): { color: string; label: string } {
-  if (c >= 0.9) return { color: "teal", label: "high" };
-  if (c >= 0.75) return { color: "yellow", label: "medium" };
-  if (c > 0) return { color: "orange", label: "low" };
-  return { color: "red", label: "none" };
+function confidenceTone(c: number) {
+  if (c >= 0.9) return { color: "teal", text: "valuesHigh" } as const;
+  if (c >= 0.75) return { color: "yellow", text: "valuesMedium" } as const;
+  return { color: "orange", text: "valuesLow" } as const;
 }
 
 function ValueMappingStepInner({
@@ -78,6 +79,7 @@ function ValueMappingStepInner({
   onBack,
   onContinue,
 }: ValueMappingStepProps) {
+  const { say } = useLanguage();
   const [state, setState] = useState<Record<string, BucketState>>(() =>
     buildInitialState(buckets, initialMappings)
   );
@@ -145,11 +147,10 @@ function ValueMappingStepInner({
       <Group justify="space-between" align="flex-start">
         <Box>
           <Title order={3} mb={4} style={{ letterSpacing: "-0.01em" }}>
-            Map values to your schema
+            {say("valuesTitle")}
           </Title>
           <Text size="sm" c="var(--ff-text-muted)">
-            Some values in your file don&apos;t match the target options. Confirm or adjust the
-            suggested mappings before continuing.
+            {say("valuesHelp")}
           </Text>
         </Box>
         <Button
@@ -158,15 +159,15 @@ function ValueMappingStepInner({
           onClick={applyAllSuggestions}
           disabled={totals.suggested === 0}
         >
-          Apply {totals.suggested} suggestion{totals.suggested === 1 ? "" : "s"}
+          {say("valuesApply", { count: totals.suggested })}
         </Button>
       </Group>
 
       <Paper withBorder radius="md" p="md" bg="var(--ff-bg-subtle)" className="ff-card">
         <Group gap="xl">
-          <Stat label="Unique values" value={String(totals.total)} />
-          <Stat label="Resolved" value={`${totals.resolved} / ${totals.total}`} accent={totals.resolved === totals.total ? "teal" : undefined} />
-          <Stat label="Auto-suggested" value={String(totals.suggested)} />
+          <Stat label={say("valuesUnique")} value={String(totals.total)} />
+          <Stat label={say("valuesResolved")} value={`${totals.resolved} / ${totals.total}`} accent={totals.resolved === totals.total ? "teal" : undefined} />
+          <Stat label={say("valuesSuggested")} value={String(totals.suggested)} />
         </Group>
       </Paper>
 
@@ -193,16 +194,16 @@ function ValueMappingStepInner({
                   <Group gap={8}>
                     <Title order={5}>{bucket.fieldLabel}</Title>
                     <Badge color="gray" variant="light" size="sm">
-                      {bucket.values.length} unmatched value{bucket.values.length === 1 ? "" : "s"}
+                      {say("valuesUnmatched", { count: bucket.values.length })}
                     </Badge>
                     {bucketResolved === bucket.values.length && (
                       <Badge color="teal" variant="light" size="sm" leftSection={<IconCheck size={12} />}>
-                        Resolved
+                        {say("valuesFieldResolved")}
                       </Badge>
                     )}
                   </Group>
                   <Text size="xs" c="var(--ff-text-muted)" mt={4}>
-                    Target options: {bucket.enumValues.join(", ")}
+                    {say("valuesTargets", { values: bucket.enumValues.join(say("separator")) })}
                   </Text>
                 </Box>
                 {bucketSuggestable > 0 && (
@@ -212,7 +213,7 @@ function ValueMappingStepInner({
                     leftSection={<IconSparkles size={14} />}
                     onClick={() => applyBucketSuggestions(bucket.fieldKey)}
                   >
-                    Apply {bucketSuggestable} suggestion{bucketSuggestable === 1 ? "" : "s"}
+                    {say("valuesApply", { count: bucketSuggestable })}
                   </Button>
                 )}
               </Group>
@@ -240,7 +241,7 @@ function ValueMappingStepInner({
                             {v.value}
                           </Text>
                           <Text size="xs" c="var(--ff-text-muted)">
-                            {v.count.toLocaleString()} row{v.count === 1 ? "" : "s"}
+                            {say("valuesRows", { count: v.count })}
                           </Text>
                         </Box>
 
@@ -253,13 +254,13 @@ function ValueMappingStepInner({
                             value={selected ?? null}
                             onChange={(val) => updateSelection(bucket.fieldKey, v.value, val)}
                             data={enumOptions}
-                            placeholder="Select target"
+                            placeholder={say("valuesChoose")}
                             clearable
                             searchable
-                            nothingFoundMessage="No option"
+                            nothingFoundMessage={say("valuesNotFound")}
                             comboboxProps={selectComboboxProps}
                             size="sm"
-                            aria-label={`Value for ${v.value}`}
+                            aria-label={say("valuesTarget", { value: v.value })}
                             classNames={{ input: "ff-input", dropdown: "ff-dropdown" }}
                           />
                         </Box>
@@ -277,12 +278,12 @@ function ValueMappingStepInner({
                                 </ThemeIcon>
                               ) : null}
                               <Badge color={tone.color} variant="light" size="sm">
-                                {Math.round((sug.confidence ?? 0) * 100)}% {tone.label}
+                                {say(tone.text, { percent: Math.round((sug.confidence ?? 0) * 100) })}
                               </Badge>
                             </Group>
                           ) : (
                             <Badge color="red" variant="light" size="sm">
-                              No match
+                              {say("valuesNoMatch")}
                             </Badge>
                           )}
                         </Box>
@@ -302,14 +303,14 @@ function ValueMappingStepInner({
           leftSection={<IconArrowLeft size={16} />}
           onClick={onBack}
         >
-          Back to mapping
+          {say("valuesBack")}
         </Button>
         <Button
           className="ff-btn-primary"
           rightSection={<IconArrowRight size={16} />}
           onClick={onContinue}
         >
-          Continue to review
+          {say("valuesContinue")}
         </Button>
       </Group>
     </Stack>
@@ -319,9 +320,11 @@ function ValueMappingStepInner({
 /** Stand-alone screen for matching file values to enum values. */
 export function ValueMappingStep(props: ValueMappingStepProps) {
   return (
-    <Providers colorScheme={props.theme}>
-      <ValueMappingStepInner {...props} />
-    </Providers>
+    <LanguageContext.Provider value={useLanguageOf(props)}>
+      <Providers colorScheme={props.theme}>
+        <ValueMappingStepInner {...props} />
+      </Providers>
+    </LanguageContext.Provider>
   );
 }
 

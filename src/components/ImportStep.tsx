@@ -9,6 +9,8 @@ import type { UseManualEntryReturn } from "../hooks/useManualEntry";
 import { useDynamicRowCount } from "../hooks/useDynamicRowCount";
 import { downloadCsv, fileColumns } from "../utils/csvFile";
 import { LAYOUT, Z_INDEX } from "../constants";
+import { useLanguage } from "../provider/LanguageContext";
+import type { Language } from "../texts";
 
 export interface ImportStepProps {
   sheetConfig: SheetConfig;
@@ -33,20 +35,20 @@ export function ImportStep(props: ImportStepProps) {
   const { sheetConfig, isManualEntryMode } = props;
   const { fields } = sheetConfig;
   const required = fields.filter((f) => f.required).length;
+  const { say } = useLanguage();
   return (
     <>
       <Group justify="space-between" align="center" mb="sm" gap="sm" data-ff-part="sheet-header">
         <Text size="sm" fw={600}>
-          {sheetConfig.name || "Data"}
+          {sheetConfig.name || say("importNoName")}
           <Text span size="xs" c="var(--ff-text-muted)" fw={400} ml={8}>
-            {fields.length} {fields.length === 1 ? "field" : "fields"}
-            {required > 0 ? `, ${required} required` : ""}
+            {say("importFields", { count: fields.length, required })}
           </Text>
         </Text>
         {isManualEntryMode ? (
           <ManualActions {...props} />
         ) : (
-          <Text size="xs" c="var(--ff-text-muted)">Step 1 of 3</Text>
+          <Text size="xs" c="var(--ff-text-muted)">{say("importStep")}</Text>
         )}
       </Group>
       <Divider mb="sm" color="var(--ff-border)" data-ff-part="sheet-header-divider" />
@@ -61,6 +63,7 @@ function DropZone({
   sheetConfig, isUploading, triggerFilePicker, handleFile, onStartManualEntry, offersTemplate,
 }: ImportStepProps) {
   const [isDragging, setIsDragging] = useState(false);
+  const { say } = useLanguage();
   const { fields } = sheetConfig;
   const over = (e: React.DragEvent) => {
     e.preventDefault();
@@ -71,7 +74,7 @@ function DropZone({
   return (
     <div
       role="region"
-      aria-label="File drop zone"
+      aria-label={say("dropLabel")}
       onDragEnter={over}
       onDragOver={over}
       onDragLeave={(e) => {
@@ -144,10 +147,10 @@ function DropZone({
         }}
       >
         <Text size="md" fw={600} mb={4}>
-          Drop your file here
+          {say("dropTitle")}
         </Text>
         <Text size="xs" c="var(--ff-text-muted)" mb="md">
-          Excel or CSV
+          {say("dropFormats")}
         </Text>
         <Group gap="xs" justify="center">
           <Button
@@ -157,7 +160,7 @@ function DropZone({
             loading={isUploading}
             onClick={triggerFilePicker}
           >
-            Choose file
+            {say("dropChoose")}
           </Button>
           <Button
             size="sm"
@@ -166,7 +169,7 @@ function DropZone({
             disabled={isUploading}
             onClick={onStartManualEntry}
           >
-            Enter manually
+            {say("dropManual")}
           </Button>
         </Group>
         {offersTemplate ? (
@@ -174,9 +177,14 @@ function DropZone({
             className="ff-link"
             fz="sm"
             mt="md"
-            onClick={() => downloadCsv([fileColumns(sheetConfig).map((c) => c.header)], `${sheetConfig.slug}-template.csv`)}
+            onClick={() =>
+              downloadCsv(
+                [fileColumns(sheetConfig).map((c) => c.header)],
+                say("templateFileName", { slug: sheetConfig.slug })
+              )
+            }
           >
-            Download a template
+            {say("dropTemplate")}
           </UnstyledButton>
         ) : null}
       </div>
@@ -189,11 +197,12 @@ function DropZone({
 function ManualActions({ manualEntry, onBack, onSubmit, isSubmitting, allowInvalidRows }: ImportStepProps) {
   const { counts, filter, setFilter } = manualEntry;
   const blocked = counts.invalid > 0 && !allowInvalidRows;
+  const { say } = useLanguage();
   return (
     <Group gap="xs">
       <ReviewFilterBar counts={counts} selected={filter} onSelect={setFilter} />
       <Button size="xs" className="ff-btn-secondary" onClick={onBack} disabled={isSubmitting}>
-        Back
+        {say("manualBack")}
       </Button>
       <Button
         size="xs"
@@ -201,9 +210,9 @@ function ManualActions({ manualEntry, onBack, onSubmit, isSubmitting, allowInval
         onClick={onSubmit}
         loading={isSubmitting}
         disabled={counts.all === 0 || blocked}
-        title={blocked ? "Fix the rows with errors to submit" : undefined}
+        title={blocked ? say("manualBlocked") : undefined}
       >
-        {counts.all === 0 ? "Submit" : `Submit ${counts.all} ${counts.all === 1 ? "row" : "rows"}`}
+        {counts.all === 0 ? say("manualSubmit") : say("manualSubmitRows", { count: counts.all })}
       </Button>
     </Group>
   );
@@ -211,6 +220,7 @@ function ManualActions({ manualEntry, onBack, onSubmit, isSubmitting, allowInval
 
 function ManualGrid({ fields, manualEntry }: { fields: FieldConfig[]; manualEntry: UseManualEntryReturn }) {
   const { setContainerRef, maxRows } = useDynamicRowCount();
+  const { say } = useLanguage();
   const rows = manualEntry.visibleRows(maxRows);
   const template = `48px repeat(${fields.length}, minmax(${COL_MIN_WIDTH}px, 1fr))`;
   const headCell: React.CSSProperties = {
@@ -231,7 +241,7 @@ function ManualGrid({ fields, manualEntry }: { fields: FieldConfig[]; manualEntr
       }}
       style={{ height: 460, overflow: "auto", border: LINE, borderRadius: 8, backgroundColor: "var(--ff-bg)" }}
     >
-      <div role="table" aria-label="Manual entry" style={{ minWidth: 48 + fields.length * COL_MIN_WIDTH }}>
+      <div role="table" aria-label={say("manualLabel")} style={{ minWidth: 48 + fields.length * COL_MIN_WIDTH }}>
         <div
           role="row"
           style={{
@@ -245,7 +255,7 @@ function ManualGrid({ fields, manualEntry }: { fields: FieldConfig[]; manualEntr
           }}
         >
           <div role="columnheader" style={headCell}>
-            <VisuallyHidden>Row</VisuallyHidden>
+            <VisuallyHidden>{say("manualRow")}</VisuallyHidden>
           </div>
           {fields.map((f) => (
             <div role="columnheader" key={f.key} title={f.description ?? f.label} style={headCell}>
@@ -298,9 +308,10 @@ interface ManualCellProps {
 const ManualCell = React.memo(function ManualCell({
   field, rowIndex, value, error, onChange, onPaste, onFocusRow,
 }: ManualCellProps) {
+  const { say } = useLanguage();
   const common = {
     className: "ff-cell",
-    "aria-label": `${field.label}, row ${rowIndex + 1}`,
+    "aria-label": say("manualCell", { label: field.label, row: String(rowIndex + 1) }),
     "aria-invalid": error ? true : undefined,
     value,
     onFocus: () => onFocusRow(rowIndex),
@@ -311,7 +322,7 @@ const ManualCell = React.memo(function ManualCell({
       onPaste(rowIndex, field.key, text);
     },
   };
-  const options = optionsFor(field);
+  const options = optionsFor(field, say);
   // A pasted value a date picker cannot show stays visible as text.
   const useDatePicker = field.type === "date" && (value === "" || /^\d{4}-\d{2}-\d{2}$/.test(value));
 
@@ -328,9 +339,9 @@ const ManualCell = React.memo(function ManualCell({
       {options ? (
         <select {...common} onChange={(e) => onChange(rowIndex, field.key, e.target.value)}>
           <option value=""></option>
-          {value && !options.includes(value) ? <option value={value}>{value}</option> : null}
+          {value && !options.some((o) => o.value === value) ? <option value={value}>{value}</option> : null}
           {options.map((o) => (
-            <option key={o} value={o}>{o}</option>
+            <option key={o.value} value={o.value}>{o.label}</option>
           ))}
         </select>
       ) : (
@@ -349,9 +360,14 @@ const ManualCell = React.memo(function ManualCell({
 
 // ── Shared with the review grid ──────────────────────────────────────
 
-export function optionsFor(field: FieldConfig): string[] | null {
-  if (field.type === "enum" && field.enum?.length) return field.enum;
-  if (field.type === "boolean") return ["true", "false"];
+export function optionsFor(field: FieldConfig, say: Language["say"]): { value: string; label: string }[] | null {
+  if (field.type === "enum" && field.enum?.length) return field.enum.map((e) => ({ value: e, label: e }));
+  if (field.type === "boolean") {
+    return [
+      { value: "true", label: say("booleanTrue") },
+      { value: "false", label: say("booleanFalse") },
+    ];
+  }
   return null;
 }
 

@@ -9,6 +9,7 @@ import type { WorkbookStore } from "../stores/workbookStore";
 import type { FieldConfig } from "../types";
 import { countReplacements } from "../utils/findReplace";
 import type { FindReplaceRequest } from "../utils/findReplace";
+import { useLanguage } from "../provider/LanguageContext";
 import { Notice } from "./Notice";
 import { focusWithin } from "./SourcePicker";
 
@@ -21,14 +22,7 @@ const ALL_COLUMNS = "all";
 /** Keeps a field with the key "all" apart from all columns. */
 const columnValue = (field: FieldConfig): string => `field:${field.key}`;
 
-const MATCHES: { value: Form["match"]; label: string }[] = [
-  { value: "cell", label: "Whole cell" },
-  { value: "part", label: "Part of the cell" },
-];
-
 const INPUT = { size: "xs", radius: 6, classNames: { input: "ff-input" } } as const;
-
-const count = (n: number, one: string): string => `${n.toLocaleString("en-US")} ${n === 1 ? one : `${one}s`}`;
 
 const toRequest = ({ column, ...rest }: Form, columns: FieldConfig[]): FindReplaceRequest => ({
   ...rest,
@@ -48,6 +42,8 @@ export interface FindReplacePanelProps {
 export function FindReplacePanel({ store, columns, disabled, onClose }: FindReplacePanelProps) {
   const rows = useStore(store, (s) => s.processedData);
   const replaceInRows = useStore(store, (s) => s.replaceInRows);
+  const language = useLanguage();
+  const { say } = language;
   const panelRef = useRef<HTMLDivElement | null>(null);
   const findRef = useRef<HTMLInputElement | null>(null);
   const [form, setForm] = useState<Form>({ find: "", column: ALL_COLUMNS, match: "cell", replaceWith: "" });
@@ -56,8 +52,8 @@ export function FindReplacePanel({ store, columns, disabled, onClose }: FindRepl
   // Counting in a large file must not hold up the typing.
   const countedForm = useDeferredValue(form);
   const total = useMemo(
-    () => countReplacements(rows, rowReplacer(store.getState(), toRequest(countedForm, columns))),
-    [rows, store, countedForm, columns]
+    () => countReplacements(rows, rowReplacer({ ...store.getState(), language }, toRequest(countedForm, columns))),
+    [rows, store, countedForm, columns, language]
   );
   const isCounted = countedForm === form;
 
@@ -72,7 +68,7 @@ export function FindReplacePanel({ store, columns, disabled, onClose }: FindRepl
     <div
       ref={panelRef}
       role="group"
-      aria-label="Find and replace"
+      aria-label={say("replaceLabel")}
       tabIndex={-1}
       className="ff-find"
       data-ff-part="find-replace"
@@ -88,7 +84,7 @@ export function FindReplacePanel({ store, columns, disabled, onClose }: FindRepl
     >
       {changedCells !== null ? (
         <Notice
-          notice={{ kind: "success", message: `${count(changedCells, "cell")} changed.` }}
+          notice={{ kind: "success", message: say("replaceDone", { count: changedCells }) }}
           onClose={() => setChangedCells(null)}
         />
       ) : null}
@@ -96,16 +92,16 @@ export function FindReplacePanel({ store, columns, disabled, onClose }: FindRepl
         <TextInput
           {...INPUT}
           ref={findRef}
-          label="Find"
+          label={say("replaceFind")}
           autoComplete="off"
           value={form.find}
           onChange={(e) => change({ find: e.currentTarget.value })}
         />
         <NativeSelect
           {...INPUT}
-          label="In"
+          label={say("replaceIn")}
           data={[
-            { value: ALL_COLUMNS, label: "All columns" },
+            { value: ALL_COLUMNS, label: say("replaceAllColumns") },
             ...columns.map((f) => ({ value: columnValue(f), label: f.label })),
           ]}
           value={form.column}
@@ -113,15 +109,18 @@ export function FindReplacePanel({ store, columns, disabled, onClose }: FindRepl
         />
         <NativeSelect
           {...INPUT}
-          label="Match"
-          data={MATCHES}
+          label={say("replaceMatch")}
+          data={[
+            { value: "cell", label: say("replaceWholeCell") },
+            { value: "part", label: say("replacePartOfCell") },
+          ]}
           value={form.match}
           onChange={(e) => change({ match: e.currentTarget.value as Form["match"] })}
         />
         <TextInput
           {...INPUT}
-          label="Replace with"
-          placeholder="Leave empty to clear"
+          label={say("replaceWith")}
+          placeholder={say("replaceWithNothing")}
           autoComplete="off"
           value={form.replaceWith}
           onChange={(e) => change({ replaceWith: e.currentTarget.value })}
@@ -129,10 +128,10 @@ export function FindReplacePanel({ store, columns, disabled, onClose }: FindRepl
       </div>
       <Group justify="flex-end" gap="xs" mt={12}>
         <Text role="status" size="sm" c="var(--ff-text-secondary)" data-ff-part="find-replace-count">
-          {count(total.cells, "cell")} in {count(total.rows, "row")}
+          {say("replaceFound", total)}
         </Text>
         <Button size="xs" radius={6} className="ff-btn-secondary" data-ff-part="find-replace-close" onClick={onClose}>
-          Close
+          {say("replaceClose")}
         </Button>
         <Button
           size="xs"
@@ -145,7 +144,7 @@ export function FindReplacePanel({ store, columns, disabled, onClose }: FindRepl
             panelRef.current?.focus();
           }}
         >
-          Replace in {count(total.cells, "cell")}
+          {say("replaceConfirm", { count: total.cells })}
         </Button>
       </Group>
     </div>

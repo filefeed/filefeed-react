@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DataRow, FilefeedEvents } from "../types";
 import { PROCESSING } from "../constants";
+import type { Language } from "../texts";
 
 interface UseWorkbookSubmitArgs {
   chunkSize: number | undefined;
   eventsRef: { readonly current: FilefeedEvents | undefined };
   onComplete: (rowCount: number) => void;
   onError: (message: string, originalError: unknown) => void;
+  language: Language;
 }
 
-const reasonOf = (err: unknown): string =>
-  err instanceof Error && err.message ? err.message : "Something went wrong.";
+const reasonOf = (err: unknown, { say }: Language): string =>
+  err instanceof Error && err.message ? err.message : say("submitFailed");
 
-export function useWorkbookSubmit({ chunkSize, eventsRef, onComplete, onError }: UseWorkbookSubmitArgs) {
+export function useWorkbookSubmit({ chunkSize, eventsRef, onComplete, onError, language }: UseWorkbookSubmitArgs) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
@@ -50,10 +52,8 @@ export function useWorkbookSubmit({ chunkSize, eventsRef, onComplete, onError }:
                 await events.onSubmitChunk(args);
               } catch (err) {
                 resumeRef.current = { rows, index: i };
-                onError(
-                  `${reasonOf(err)} ${i} of ${totalChunks} parts were sent. Submit again to continue.`,
-                  err
-                );
+                const reason = reasonOf(err, language);
+                onError(language.say("submitStopped", { reason, sent: i, count: totalChunks }), err);
                 return;
               }
             }
@@ -67,13 +67,13 @@ export function useWorkbookSubmit({ chunkSize, eventsRef, onComplete, onError }:
         eventsRef.current?.onSubmitComplete?.();
         if (mountedRef.current) onComplete(rows.length);
       } catch (err) {
-        onError(reasonOf(err), err);
+        onError(reasonOf(err, language), err);
       } finally {
         busyRef.current = false;
         if (mountedRef.current) setIsSubmitting(false);
       }
     },
-    [chunkSize, eventsRef, onComplete, onError]
+    [chunkSize, eventsRef, onComplete, onError, language]
   );
 
   return { submitRows, isSubmitting } as const;

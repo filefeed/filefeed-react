@@ -2,6 +2,7 @@
 
 import React from "react";
 import type { RowFilter } from "../hooks/useManualEntry";
+import { useLanguage } from "../provider/LanguageContext";
 
 interface ReviewFilterBarProps {
   counts: Record<RowFilter, number>;
@@ -10,11 +11,11 @@ interface ReviewFilterBarProps {
   isLoading?: boolean;
 }
 
-const FILTERS: { value: RowFilter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "valid", label: "Valid" },
-  { value: "invalid", label: "With errors" },
-];
+const FILTERS = [
+  { value: "all", text: "filterAll" },
+  { value: "valid", text: "filterValid" },
+  { value: "invalid", text: "filterInvalid" },
+] as const;
 
 export const ReviewFilterBar = React.memo(function ReviewFilterBar({
   counts,
@@ -22,14 +23,15 @@ export const ReviewFilterBar = React.memo(function ReviewFilterBar({
   onSelect,
   isLoading,
 }: ReviewFilterBarProps) {
+  const { say, write } = useLanguage();
   return (
     <div
       role="group"
-      aria-label="Filter rows"
+      aria-label={say("filterLabel")}
       aria-busy={isLoading || undefined}
       style={{ display: "flex", gap: 2, padding: 2, borderRadius: 6, backgroundColor: "var(--ff-bg-hover)" }}
     >
-      {FILTERS.map(({ value, label }) => {
+      {FILTERS.map(({ value, text }) => {
         const active = value === selected;
         return (
           <button
@@ -49,9 +51,9 @@ export const ReviewFilterBar = React.memo(function ReviewFilterBar({
               backgroundColor: active ? "var(--ff-bg)" : "transparent",
             }}
           >
-            {label}{" "}
+            {say(text)}{" "}
             <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--ff-text-muted)" }}>
-              {isLoading ? "…" : counts[value].toLocaleString("en-US")}
+              {isLoading ? "…" : write(counts[value])}
             </span>
           </button>
         );

@@ -2,18 +2,22 @@ import type { DataRow, FieldConfig, ProcessingOptions, SheetConfig } from "../ty
 import { formatDate, parseDateInFormat } from "./coerce";
 import { fileColumns } from "./csvFile";
 import { getDateOutputFormat, nameIdentity, namesOf } from "./dataProcessing";
+import { ENGLISH } from "../texts";
+import type { Language } from "../texts";
 
 /**
  * The header of the column with the messages in the file of rows with errors:
- * the first of "Errors", "Errors 2", "Errors 3" that no field of the sheet goes
- * by. The file is written and read with this one answer, so that the messages
- * never end up in a field.
+ * the first of "Errors", "Errors 2", "Errors 3" (or the text of the host app)
+ * that no field of the sheet goes by. The file is written and read with this
+ * one answer, so that the messages never end up in a field.
  */
-export function errorsHeader({ fields, pipelineMappings }: SheetConfig): string {
+export function errorsHeader({ fields, pipelineMappings }: SheetConfig, { say }: Language = ENGLISH): string {
   const sources = (pipelineMappings?.fieldMappings ?? []).map((m) => m.source ?? "");
   const taken = new Set([...fields.flatMap(namesOf), ...sources].map(nameIdentity));
-  let header = "Errors";
-  for (let n = 2; taken.has(nameIdentity(header)); n++) header = `Errors ${n}`;
+  // Headers are read without the spaces around them, and one with nothing in it gets another name.
+  const name = say("errorsFileHeader").trim() || ENGLISH.say("errorsFileHeader");
+  let header = name;
+  for (let n = 2; taken.has(nameIdentity(header)); n++) header = `${name} ${n}`;
   return header;
 }
 
@@ -26,7 +30,8 @@ export function errorRowsTable(
   rows: DataRow[],
   sheet: SheetConfig,
   shown: FieldConfig[],
-  { dateOutputFormat, skipRows }: Pick<ProcessingOptions, "dateOutputFormat" | "skipRows"> = {}
+  { dateOutputFormat, skipRows }: Pick<ProcessingOptions, "dateOutputFormat" | "skipRows"> = {},
+  language: Language = ENGLISH
 ): unknown[][] {
   const shownKeys = new Set(shown.map((f) => f.key));
   // Headers come from the whole sheet. A column that fills two fields has the value of the first one in the grid.
@@ -35,7 +40,7 @@ export function errorRowsTable(
     return field ? [{ header, field }] : [];
   });
 
-  const content: unknown[][] = [[...columns.map((c) => c.header), errorsHeader(sheet)]];
+  const content: unknown[][] = [[...columns.map((c) => c.header), errorsHeader(sheet, language)]];
   for (const row of rows) {
     if (row.isValid) continue;
     content.push([

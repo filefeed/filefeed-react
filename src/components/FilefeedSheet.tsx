@@ -7,6 +7,8 @@ import type { Filefeed } from "../types/filefeedTypes";
 import { Button, CloseButton, FocusTrap, Group, Modal, Text } from "@mantine/core";
 import { useFocusReturn } from "@mantine/hooks";
 import { Providers } from "../provider/Providers";
+import { useLanguageOf } from "../provider/LanguageContext";
+import type { LanguageProps } from "../provider/LanguageContext";
 import { Z_INDEX, LAYOUT } from "../constants";
 
 import FilefeedWorkbook from "./FilefeedWorkbook";
@@ -21,7 +23,7 @@ import type {
   ValidationRegistry,
 } from "../types";
 
-export type FilefeedSheetProps<S extends Filefeed.SheetConfig> = {
+export type FilefeedSheetProps<S extends Filefeed.SheetConfig> = LanguageProps & {
   config: S;
   /**
    * Receives the finished rows, all in one call unless `processing.chunkSize`
@@ -79,10 +81,13 @@ export function FilefeedSheet<const S extends Filefeed.SheetConfig>({
   validationRegistry,
   events,
   theme,
+  texts,
+  locale,
   aiSuggestEndpoint,
   aiColumnSuggestEndpoint,
   importOptions,
 }: FilefeedSheetProps<S>) {
+  const { say } = useLanguageOf({ texts, locale });
   const { open, portalContainer, closePortal } = useFilefeed();
   const wbRef = useRef<FilefeedWorkbookRef | null>(null);
 
@@ -212,23 +217,23 @@ export function FilefeedSheet<const S extends Filefeed.SheetConfig>({
           >
             <Group justify="space-between" wrap="nowrap" pl={4} pb={10}>
               <Text fw={600} size="md" truncate>{config.name}</Text>
-              <CloseButton aria-label="Close importer" onClick={requestClose} style={{ color: "var(--ff-text)" }} />
+              <CloseButton aria-label={say("importerClose")} onClick={requestClose} style={{ color: "var(--ff-text)" }} />
             </Group>
-            <FilefeedWorkbook ref={wbRef} config={wbConfig} events={wbEvents} theme={theme} />
+            <FilefeedWorkbook ref={wbRef} config={wbConfig} events={wbEvents} theme={theme} texts={texts} locale={locale} />
           </div>
           <Modal
             opened={confirmOpen}
             onClose={() => setConfirmOpen(false)}
-            title="Close the importer?"
+            title={say("closeTitle")}
             centered
             withinPortal={false}
             zIndex={Z_INDEX.SHEET_CONFIRM_MODAL}
             classNames={{ content: "ff-card", header: "ff-card" }}
           >
-            <Text size="sm" mb="md">Your data and changes will be lost.</Text>
+            <Text size="sm" mb="md">{say("closeMessage")}</Text>
             <Group justify="flex-end" gap="sm">
-              <Button className="ff-btn-secondary" onClick={() => setConfirmOpen(false)}>Keep working</Button>
-              <Button className="ff-btn-danger" onClick={close}>Close importer</Button>
+              <Button className="ff-btn-secondary" onClick={() => setConfirmOpen(false)}>{say("closeCancel")}</Button>
+              <Button className="ff-btn-danger" onClick={close}>{say("closeConfirm")}</Button>
             </Group>
           </Modal>
         </div>

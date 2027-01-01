@@ -26,6 +26,8 @@ export {
   applyValueMappingsToFieldMappings,
 } from "./utils/valueMapping";
 export { detectMetadataRow } from "./utils/fileParsing";
+export { defaultTexts } from "./texts";
+export type { FilefeedTexts } from "./texts";
 export type { ValueMappingSuggestion, UniqueValueBucket } from "./utils/valueMapping";
 export type { Filefeed } from "./types/filefeedTypes";
 

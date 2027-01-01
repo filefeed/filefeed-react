@@ -27,14 +27,15 @@ function textReplacer({ find, replaceWith, match }: FindReplaceRequest): ((text:
 }
 
 /**
- * Says what a find and replace changes in a row. `coerce` turns the new text
- * into a value of the field. A cell that matches and keeps its value, such as
+ * Says what a find and replace changes in a row. `shown` gives the text of a
+ * cell, and `coerce` turns the new text into a value of the field. A cell that matches and keeps its value, such as
  * "1020,5" written over 1020.5, is not a change.
  */
 export function createRowReplacer(
   request: FindReplaceRequest,
   fields: FieldConfig[],
-  coerce: (text: string, field: FieldConfig) => unknown
+  coerce: (text: string, field: FieldConfig) => unknown,
+  shown: (value: unknown) => string = cellText
 ): RowReplacer {
   const replace = textReplacer(request);
   const searched = fields.filter((f) => request.fieldKeys.includes(f.key));
@@ -42,7 +43,7 @@ export function createRowReplacer(
     if (!replace) return null;
     let changes: Record<string, unknown> | null = null;
     for (const field of searched) {
-      const text = cellText(row.data[field.key]).trim();
+      const text = shown(row.data[field.key]).trim();
       const next = text && replace(text);
       if (next === text) continue;
       const value = coerce(next, field);

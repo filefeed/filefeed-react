@@ -1,3 +1,5 @@
+import type { LanguageProps } from "../provider/LanguageContext";
+
 export type FieldType = "string" | "number" | "email" | "date" | "boolean" | "phone" | "enum";
 
 export interface CreateWorkbookConfig {
@@ -283,7 +285,7 @@ export interface FilefeedEvents {
   onError?: (error: FilefeedError) => void;
 }
 
-export interface FilefeedSDKProps {
+export interface FilefeedSDKProps extends LanguageProps {
   config: CreateWorkbookConfig;
   events?: FilefeedEvents;
   theme?: "light" | "dark";

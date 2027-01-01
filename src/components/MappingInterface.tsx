@@ -26,12 +26,11 @@ import { Z_INDEX } from "../constants";
 import {
   fieldMappingsToMappingState,
   mappingStateToFieldMappings,
-  transformLabel,
-  transformExample,
   collectHeaderSamples,
   getUnmappedRequiredFields,
 } from "../utils/dataProcessing";
 import { headerLooksLikeCode, isExactHeaderMatch } from "../utils/mappingDisplay";
+import { useLanguage } from "../provider/LanguageContext";
 
 const C = {
   ink: "var(--ff-text)",
@@ -80,27 +79,29 @@ function useIsNarrow(maxWidth: number = MOBILE_BREAKPOINT): boolean {
   return narrow;
 }
 
-const joinLabels = (fields: FieldConfig[]): string =>
-  fields.map((f) => f.label || f.key).join(", ");
+const joinLabels = (fields: FieldConfig[], separator: string): string =>
+  fields.map((f) => f.label || f.key).join(separator);
 
 // ─────────────────────────────────────────────────────────────────────
 // Presentational bits
 // ─────────────────────────────────────────────────────────────────────
 
-const ORIGIN_HINT: Record<Exclude<Origin, null>, string> = {
-  ai: "Matched by AI",
-  exact: "Header matches the field name",
-  fuzzy: "Similar header name, please check",
-};
+const ORIGIN_HINT = {
+  ai: "mappingByAi",
+  exact: "mappingByName",
+  fuzzy: "mappingBySimilarName",
+} as const;
 
 function OriginDot({ origin }: { origin: Origin }) {
+  const { say } = useLanguage();
   if (!origin) return <span aria-hidden="true" style={{ display: "inline-block", width: 4, height: 4 }} />;
   const solid = origin === "ai" || origin === "exact";
+  const hint = say(ORIGIN_HINT[origin]);
   return (
-    <Tooltip label={ORIGIN_HINT[origin]} withinPortal zIndex={Z_INDEX.SELECT_COMBOBOX} openDelay={300}>
+    <Tooltip label={hint} withinPortal zIndex={Z_INDEX.SELECT_COMBOBOX} openDelay={300}>
       <span
         role="img"
-        aria-label={ORIGIN_HINT[origin]}
+        aria-label={hint}
         style={{
           display: "inline-block",
           width: 4,
@@ -116,6 +117,7 @@ function OriginDot({ origin }: { origin: Origin }) {
 }
 
 function RequiredTag({ style }: { style?: React.CSSProperties }) {
+  const { say } = useLanguage();
   return (
     <span
       style={{
@@ -133,7 +135,7 @@ function RequiredTag({ style }: { style?: React.CSSProperties }) {
         ...style,
       }}
     >
-      required
+      {say("mappingRequired")}
     </span>
   );
 }
@@ -151,6 +153,7 @@ interface TargetSelectProps {
 function TargetSelect({ header, value, options, fieldByKey, usedBy, origin, onChange }: TargetSelectProps) {
   const isMapped = !!value;
   const selectedRequired = isMapped && !!fieldByKey.get(value)?.required;
+  const { say } = useLanguage();
 
   const renderOption = useCallback(
     ({ option, checked }: { option: TargetOption; checked?: boolean }) => {
@@ -175,7 +178,7 @@ function TargetSelect({ header, value, options, fieldByKey, usedBy, origin, onCh
             </Box>
             {elsewhere ? (
               <Text size="xs" c={C.muted} truncate style={{ minWidth: 0 }}>
-                now on {elsewhere}
+                {say("mappingFieldTaken", { column: elsewhere })}
               </Text>
             ) : null}
           </Group>
@@ -183,21 +186,21 @@ function TargetSelect({ header, value, options, fieldByKey, usedBy, origin, onCh
         </Group>
       );
     },
-    [fieldByKey, usedBy, header]
+    [fieldByKey, usedBy, header, say]
   );
 
   return (
     <Box style={{ position: "relative", width: "100%", minWidth: 0 }}>
       <Select
-        aria-label={`Maps ${header} to`}
-        placeholder="Leave unmapped"
+        aria-label={say("mappingField", { column: header })}
+        placeholder={say("mappingFieldEmpty")}
         value={value}
         onChange={(v) => onChange(v ?? null)}
         data={options}
         searchable
         clearable
-        clearButtonProps={{ "aria-label": `Clear mapping for ${header}` }}
-        nothingFoundMessage="No field with that name"
+        clearButtonProps={{ "aria-label": say("mappingFieldClear", { column: header }) }}
+        nothingFoundMessage={say("mappingFieldNotFound")}
         size="sm"
         radius={6}
         comboboxProps={selectComboboxProps}
@@ -234,6 +237,7 @@ interface TransformPickerProps {
 
 function TransformPicker({ header, current, transformKeys, variant, onChange }: TransformPickerProps) {
   const [opened, setOpened] = useState(false);
+  const { say, transformLabel, transformExample } = useLanguage();
   const label = current ? transformLabel(current) : null;
 
   const pick = (key: string | null) => {
@@ -244,10 +248,14 @@ function TransformPicker({ header, current, transformKeys, variant, onChange }: 
   const target =
     variant === "icon" ? (
       <UnstyledButton
-        aria-label={label ? `Transform for ${header}: ${label}` : `Add a transform for ${header}`}
+        aria-label={
+          label
+            ? say("transformCurrentLabel", { column: header, transform: label })
+            : say("transformAddLabel", { column: header })
+        }
         aria-haspopup="listbox"
         aria-expanded={opened}
-        title={label ?? "Add a transform"}
+        title={label ?? say("transformAdd")}
         onClick={() => setOpened((o) => !o)}
         style={{
           display: "inline-flex",
@@ -277,7 +285,7 @@ function TransformPicker({ header, current, transformKeys, variant, onChange }: 
       >
         <IconWand size={14} aria-hidden="true" style={{ color: C.muted }} />
         <Text size="xs" c={label ? C.ink : C.muted} style={{ textDecoration: "underline", textUnderlineOffset: 2 }}>
-          {label ? `Transform: ${label}` : "Add a transform"}
+          {label ? say("transformCurrent", { transform: label }) : say("transformAdd")}
         </Text>
       </UnstyledButton>
     );
@@ -297,9 +305,9 @@ function TransformPicker({ header, current, transformKeys, variant, onChange }: 
     >
       <Popover.Target>{target}</Popover.Target>
       <Popover.Dropdown p={4} className="ff-dropdown">
-        <Box role="listbox" aria-label={`Transform for ${header}`}>
+        <Box role="listbox" aria-label={say("transformList", { column: header })}>
           <TransformOption
-            label="No transform"
+            label={say("transformNone")}
             selected={!current}
             onClick={() => pick(null)}
           />
@@ -404,6 +412,7 @@ const TableRow = React.memo(function TableRow({
   onTransformUpdate,
 }: RowProps) {
   const textColor = row.target ? C.ink : C.muted;
+  const { say } = useLanguage();
   const cs = cellStyle(isLast);
   return (
     <tr data-ff-mapping-row={row.header} data-ff-mapped={row.target ? "true" : "false"}>
@@ -421,7 +430,7 @@ const TableRow = React.memo(function TableRow({
       </td>
       <td style={cs}>
         <Text size="sm" c={C.muted} truncate title={row.samples || undefined}>
-          {row.samples || "No values"}
+          {row.samples || say("mappingNoSamples")}
         </Text>
       </td>
       <td style={{ ...cs, padding: "0 8px 0 12px" }}>
@@ -459,6 +468,7 @@ const CardRow = React.memo(function CardRow({
   onTransformUpdate,
 }: Omit<RowProps, "isLast">) {
   const textColor = row.target ? C.ink : C.muted;
+  const { say } = useLanguage();
   return (
     <Box
       data-ff-mapping-row={row.header}
@@ -476,7 +486,7 @@ const CardRow = React.memo(function CardRow({
         {row.header}
       </Text>
       <Text size="xs" c={C.muted} truncate mt={2} title={row.samples || undefined}>
-        {row.samples || "No values"}
+        {row.samples || say("mappingNoSamples")}
       </Text>
       <Box mt={8}>
         <TargetSelect
@@ -528,6 +538,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
   onChangeSource,
 }) => {
   const isNarrow = useIsNarrow();
+  const { say } = useLanguage();
   const [showOptional, setShowOptional] = useState(false);
 
   // Columns the user changed by hand lose their confidence dot. Reset on a
@@ -682,12 +693,12 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
           aria-controls="ff-unmapped-optional"
         >
           <Text size="sm" c={C.muted} style={{ textDecoration: "underline", textUnderlineOffset: 2 }}>
-            {showOptional ? "Hide" : "Show"} {unmappedOptional.length} unmapped {unmappedOptional.length === 1 ? "field" : "fields"}
+            {say(showOptional ? "mappingHideOptional" : "mappingShowOptional", { count: unmappedOptional.length })}
           </Text>
         </UnstyledButton>
         {showOptional ? (
           <Text id="ff-unmapped-optional" size="sm" c={C.muted} mt={4}>
-            Optional, not mapped: {joinLabels(unmappedOptional)}.
+            {say("mappingOptionalFields", { fields: joinLabels(unmappedOptional, say("separator")) })}
           </Text>
         ) : null}
       </Box>
@@ -699,14 +710,14 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
       <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
         <Box style={{ minWidth: 180 }}>
           <Text size="sm" c={C.slate} data-ff-part="mapping-progress" aria-live="polite">
-            Mapped {mappedTargets} of {fields.length} {fields.length === 1 ? "field" : "fields"}
+            {say("mappingProgress", { mapped: mappedTargets, count: fields.length })}
           </Text>
           <Box
             role="progressbar"
             aria-valuemin={0}
             aria-valuemax={fields.length}
             aria-valuenow={mappedTargets}
-            aria-label="Fields mapped"
+            aria-label={say("mappingProgressLabel")}
             style={{ marginTop: 6, height: 2, borderRadius: 1, backgroundColor: C.border, overflow: "hidden" }}
           >
             <Box style={{ width: `${progress}%`, height: "100%", backgroundColor: C.ink, transition: "width 0.2s ease" }} />
@@ -715,12 +726,12 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
 
         <Group gap="xs">
           <Button size="xs" radius={6} onClick={onBack} className="ff-btn-secondary">
-            Back
+            {say("mappingBack")}
           </Button>
           {isProcessing ? (
             <Group gap={6}>
               <Loader size="xs" color="gray" />
-              <Text size="xs" c={C.muted}>Processing…</Text>
+              <Text size="xs" c={C.muted}>{say("mappingProcessing")}</Text>
             </Group>
           ) : null}
           <Button
@@ -733,7 +744,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
             }}
             className="ff-btn-primary"
           >
-            {aiMappingPending ? "Matching columns…" : "Continue"}
+            {say(aiMappingPending ? "mappingMatching" : "mappingContinue")}
           </Button>
         </Group>
       </Group>
@@ -747,12 +758,11 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
           style={{ backgroundColor: C.bg, borderRadius: 8, padding: "10px 12px" }}
         >
           <Text size="sm" c={C.ink}>
-            <span style={{ fontWeight: 600 }}>Not in your file:</span> {joinLabels(missingRequired)}.
+            <span style={{ fontWeight: 600 }}>{say("mappingMissing")}</span>{" "}
+            {say("mappingMissingFields", { fields: joinLabels(missingRequired, say("separator")) })}
           </Text>
           <Text size="sm" c={C.slate} mt={2}>
-            {allowUnmappedRequired
-              ? "You can continue. Rows will be flagged where these are missing."
-              : "Map these fields to continue."}
+            {say(allowUnmappedRequired ? "mappingMissingAllowed" : "mappingMissingBlocked")}
           </Text>
           {optionalToggle ? <Box mt={6}>{optionalToggle}</Box> : null}
         </Box>
@@ -767,7 +777,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
             <UnstyledButton
               className="ff-link"
               fz="sm"
-              aria-label={importedData?.sheetName === undefined ? "Change the header row" : "Change the sheet or header row"}
+              aria-label={say(importedData?.sheetName === undefined ? "sourceChangeRow" : "sourceChangeSheet")}
               data-ff-part="source-change"
               // Not `disabled`: the focus comes back here while the new columns are still being matched.
               aria-disabled={isProcessing || undefined}
@@ -775,7 +785,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
                 if (!isProcessing) onChangeSource();
               }}
             >
-              Change
+              {say("sourceChange")}
             </UnstyledButton>
           ) : null}
         </Group>
@@ -804,7 +814,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
         >
           <Box style={{ maxHeight: TABLE_MAX_HEIGHT, overflow: "auto" }}>
             <table
-              aria-label="Column mapping"
+              aria-label={say("mappingTable")}
               style={{ width: "100%", minWidth: 720, borderCollapse: "separate", borderSpacing: 0, tableLayout: "fixed" }}
             >
               <colgroup>
@@ -815,9 +825,9 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
               </colgroup>
               <thead>
                 <tr>
-                  {["Column in your file", "Sample values", "Maps to", ""].map((label, i) => (
+                  {(["mappingColumnHead", "mappingSamplesHead", "mappingFieldHead", "mappingTransformHead"] as const).map((text) => (
                     <th
-                      key={i}
+                      key={text}
                       scope="col"
                       style={{
                         position: "sticky",
@@ -832,7 +842,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
                       }}
                     >
                       <Text size="xs" fw={500} c={C.muted}>
-                        {label || <VisuallyHidden>Transform</VisuallyHidden>}
+                        {text === "mappingTransformHead" ? <VisuallyHidden>{say(text)}</VisuallyHidden> : say(text)}
                       </Text>
                     </th>
                   ))}
