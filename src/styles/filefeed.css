@@ -248,7 +248,7 @@ select.ff-cell option {
   color: var(--ff-text-muted);
 }
 .ff-picker-rows th label {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
   cursor: inherit;
