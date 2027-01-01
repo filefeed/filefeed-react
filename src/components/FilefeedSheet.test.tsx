@@ -1,6 +1,6 @@
 import React, { StrictMode } from "react";
 import { describe, it, expect, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { FilefeedSheet } from "./FilefeedSheet";
 import type { FilefeedSheetProps } from "./FilefeedSheet";
 import { FilefeedProvider } from "../provider/FilefeedProvider";
@@ -134,6 +134,36 @@ describe("FilefeedSheet", () => {
     }
     expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBeNull();
     expect(localStorage.length).toBe(0);
+  });
+});
+
+describe("alternativeNames", () => {
+  // Plain `as const`: with `satisfies` the lists lose their readonly, and the type is not tested.
+  const people = {
+    name: "Import people",
+    slug: "people",
+    fields: [
+      { key: "name", type: "string", required: true },
+      { key: "dateOfBirth", label: "Date of birth", type: "date", alternativeNames: ["DOB", "Birth date"] },
+    ],
+  } as const;
+
+  it.each([
+    ["DOB", "Header matches the field name"],
+    ["birth_date", "Header matches the field name"],
+    ["Birthday", "Similar header name, please check"],
+  ])("maps the column %s and says: %s", async (header, hint) => {
+    const onSubmit = vi.fn<Filefeed.SubmitHandler<typeof people>>();
+    render(<FilefeedProvider><Opener /><FilefeedSheet config={people} onSubmit={onSubmit} /></FilefeedProvider>);
+    await open();
+    fireEvent.drop(screen.getByLabelText("File drop zone"), {
+      dataTransfer: { files: [new File([`Name,${header}\nAnn,1990-04-12\n`], "people.csv")] },
+    });
+    const row = (await screen.findByText(header)).closest("tr")!;
+    expect(within(row).getByRole("img", { name: hint })).toBeTruthy();
+    await click("Continue");
+    await click("Submit 1 row");
+    await waitFor(() => expect(onSubmit.mock.calls[0][0].rows).toEqual([{ name: "Ann", dateOfBirth: "1990-04-12" }]));
   });
 });
 

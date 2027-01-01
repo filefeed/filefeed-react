@@ -316,6 +316,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
                 type: f.type,
                 required: f.required,
                 enum: f.enum,
+                ...(f.alternativeNames?.length ? { alternativeNames: f.alternativeNames } : {}),
               })),
               localMappings,
               samples: collectHeaderSamples(headers, importedData.rows),
