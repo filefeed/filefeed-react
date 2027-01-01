@@ -302,7 +302,15 @@ describe("choosing the sheet", () => {
     fireEvent.click(await change());
     await picker();
     expect(screen.queryByRole("radiogroup", { name: "Sheet" })).toBeNull();
-    expect(imported).toHaveLength(1);
+    expect(imported).toEqual([{
+      headers: ["Name", "Email"],
+      rows: [{ Name: "Ann", Email: "ann@x.com" }, { Name: "Bob", Email: "bob@x.com" }],
+      fileName: "people.xlsx",
+      fileType: "excel",
+      // New. Everything above is what 1.0.0 gives.
+      sheetName: "People",
+      headerRow: 1,
+    }]);
   });
 });
 
@@ -439,13 +447,16 @@ describe("leaving the picker", () => {
     const Host = ({ on }: { on: boolean }) => (
       <><p>Host page</p>{on ? <FilefeedWorkbook config={config()} events={{ onError: () => { throw new Error("host"); } }} /> : null}</>
     );
-    const { rerender } = render(<Host on />);
-    dropFile(xlsx({ Cover: COVER, People: PEOPLE }));
-    await picker();
-    rerender(<Host on={false} />);
-    await new Promise((r) => setTimeout(r, 20));
-    others.forEach((l) => process.on("uncaughtException", l));
-    process.removeListener("uncaughtException", thrown);
+    try {
+      const { rerender } = render(<Host on />);
+      dropFile(xlsx({ Cover: COVER, People: PEOPLE }));
+      await picker();
+      rerender(<Host on={false} />);
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      others.forEach((l) => process.on("uncaughtException", l));
+      process.removeListener("uncaughtException", thrown);
+    }
     expect(thrown).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Host page")).toBeTruthy();
   });
