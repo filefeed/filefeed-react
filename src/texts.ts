@@ -56,7 +56,10 @@ const catalogue = {
   crashRetry: text("Try again"),
   /** Between the items of a list, for example of the allowed values. */
   separator: text(", "),
-  /** What a yes or no column shows. The value in the rows stays `true` or `false`. */
+  /**
+   * What a yes or no column shows, and what find and replace looks for in it. The value in the rows
+   * stays `true` or `false`, and the words that are read from a file do not change.
+   */
   booleanTrue: text("true"),
   booleanFalse: text("false"),
 

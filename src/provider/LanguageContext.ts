@@ -9,7 +9,13 @@ export const LanguageContext = createContext<Language>(ENGLISH);
 export const useLanguage = (): Language => useContext(LanguageContext);
 
 export interface LanguageProps {
-  /** Texts to show in place of the English ones. What is left out stays English. See `defaultTexts` for the names. */
+  /**
+   * Texts to show in place of the English ones, also in the messages of the
+   * rules. What is left out stays English. `defaultTexts` has all the names.
+   * Keep a text that is a function outside your component: a new function on
+   * every render is a new text. Messages that are on the rows already change
+   * when a row is checked again.
+   */
   texts?: Partial<FilefeedTexts>;
   /** A BCP 47 language tag such as `"de-DE"`, for the format of numbers. Default `"en-US"`. */
   locale?: string;
