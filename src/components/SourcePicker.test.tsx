@@ -223,6 +223,23 @@ describe("choosing the sheet", () => {
     expect(screen.getByDisplayValue("Name")).toBeTruthy();
   });
 
+  it("forgets what the user did on the old sheet, also when the headers are the same", async () => {
+    const { imported } = setup(xlsx({ A: PEOPLE, B: { rows: [["Name", "Email"], ["Cid", "cid@x.com"]] } }));
+    await change();
+    const u = userEvent.setup({ delay: null });
+    for (const mapped of ["Mapped 1 of 2 fields", "Mapped 2 of 2 fields"]) {
+      await u.click(screen.getByRole("textbox", { name: "Maps Email to" }));
+      await u.click(await screen.findByRole("option", { name: /Email/ }));
+      await screen.findByText(mapped);
+    }
+    const matched = () => screen.getAllByRole("img", { name: "Header matches the field name" }).length;
+    expect(matched()).toBe(1);
+    fireEvent.click(await change());
+    fireEvent.click(sheetChoice("B"));
+    expect((await confirm(2, imported)).rows).toEqual([{ Name: "Cid", Email: "cid@x.com" }]);
+    await waitFor(() => expect(matched()).toBe(2));
+  });
+
   it("asks the AI endpoint about the new sheet, and drops the request for the old one", async () => {
     const asked: { headers: string[]; signal: AbortSignal }[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) => {
@@ -420,6 +437,7 @@ describe("keyboard and screen readers", () => {
     document.addEventListener("keydown", onHostKey);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     document.removeEventListener("keydown", onHostKey);
+    expect(onHostKey).not.toHaveBeenCalled();
     noPicker();
     expect(document.activeElement).toBe(await change());
   });
