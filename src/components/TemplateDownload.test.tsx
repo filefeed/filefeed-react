@@ -1,0 +1,172 @@
+import React, { useEffect } from "react";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import FilefeedWorkbook from "./FilefeedWorkbook";
+import { FilefeedSheet } from "./FilefeedSheet";
+import { FilefeedProvider } from "../provider/FilefeedProvider";
+import { useFilefeed } from "../hooks/useFilefeed";
+import { parseCSV } from "../utils/fileParsing";
+import type { FieldConfig, FieldMapping, FilefeedEvents, ProcessingOptions } from "../types";
+
+const FIELDS: FieldConfig[] = [
+  { key: "last", label: "Last, maiden", type: "string", required: true },
+  { key: "city", label: "Città", type: "string" },
+  { key: "code", label: 'The "code"', type: "string" },
+];
+const ROW = "Rossi,Roma,7";
+const RESULT = { last: "Rossi", city: "Roma", code: "7" };
+
+const downloads: { blob: Blob; name: string; attached: boolean }[] = [];
+const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+beforeEach(() => {
+  downloads.length = 0;
+  const blobs = new Map<string, Blob>();
+  // jsdom has neither of the two.
+  URL.createObjectURL = (blob: Blob) => {
+    const url = `blob:test/${blobs.size}`;
+    blobs.set(url, blob);
+    return url;
+  };
+  URL.revokeObjectURL = () => {};
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push({ blob: blobs.get(this.href)!, name: this.download, attached: this.isConnected });
+  });
+});
+afterEach(() => {
+  URL.createObjectURL = original.create;
+  URL.revokeObjectURL = original.revoke;
+});
+
+const workbook = (processing?: ProcessingOptions, saved?: FieldMapping[], events?: FilefeedEvents, fields = FIELDS) => (
+  <FilefeedWorkbook
+    config={{
+      name: "People",
+      sheets: [{ name: "People", slug: "people", fields, ...(saved && { pipelineMappings: { fieldMappings: saved } }) }],
+      processing,
+    }}
+    events={events}
+  />
+);
+
+function Opened({ processing }: { processing?: ProcessingOptions }) {
+  const { openPortal } = useFilefeed();
+  useEffect(() => openPortal(), [openPortal]);
+  return <FilefeedSheet config={{ name: "People", slug: "staff", fields: FIELDS }} processing={processing} />;
+}
+const sheet = (processing?: ProcessingOptions) => <FilefeedProvider><Opened processing={processing} /></FilefeedProvider>;
+
+const link = () => screen.queryByRole("button", { name: "Download a template" });
+
+function download() {
+  fireEvent.click(link()!);
+  expect(downloads).toHaveLength(1);
+  return downloads[0];
+}
+
+/** The bytes of the downloaded file with one more row, as a user would save them. */
+const filled = (blob: Blob, row = ROW) => new File([blob, `\r\n${row}\r\n`], "filled.csv");
+
+describe.each([["FilefeedWorkbook", workbook], ["FilefeedSheet", sheet]])("the template link of %s", (_, importer) => {
+  it("is there by default", async () => {
+    render(importer());
+    await screen.findByText("Drop your file here");
+    expect(link()).toBeTruthy();
+  });
+
+  it.each([{ templateDownload: true }, { skipRows: [] }])("is there with %j", async (processing) => {
+    render(importer(processing));
+    await screen.findByText("Drop your file here");
+    expect(link()).toBeTruthy();
+  });
+
+  it.each([{ templateDownload: false }, { skipRows: [1] }, { templateDownload: true, skipRows: [1] }])(
+    "is gone with %j",
+    async (processing) => {
+      render(importer(processing));
+      await screen.findByText("Drop your file here");
+      expect(link()).toBeNull();
+    }
+  );
+});
+
+describe("the template file", () => {
+  it("is a CSV with the labels in order, and starts with a byte order mark", async () => {
+    render(workbook());
+    const { blob, name, attached } = download();
+    expect(name).toBe("people-template.csv");
+    expect(attached).toBe(false);
+    const reader = new FileReader();
+    const bytes = await new Promise<Uint8Array>((resolve) => {
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+      reader.readAsArrayBuffer(blob);
+    });
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(new TextDecoder().decode(bytes)).toBe('"Last, maiden",Città,"The ""code"""');
+  });
+
+  it("is named after the slug of the sheet", async () => {
+    render(sheet());
+    await screen.findByText("Drop your file here");
+    expect(download().name).toBe("staff-template.csv");
+  });
+
+  it("is read back with the labels as headers", async () => {
+    render(workbook());
+    const { blob } = download();
+    expect((await parseCSV(filled(blob))).headers).toEqual(FIELDS.map((f) => f.label));
+  });
+});
+
+describe("a template that comes back with a row", () => {
+  const saved = (...pairs: [string, string][]): FieldMapping[] => pairs.map(([source, target]) => ({ source, target }));
+
+  /** Downloads the template, adds a row, drops it, and only ever presses the two buttons that go on. */
+  async function roundTrip(mapping?: FieldMapping[], fields = FIELDS, row = ROW) {
+    const onWorkbookComplete = vi.fn();
+    const onDataImported = vi.fn();
+    render(workbook(undefined, mapping, { onWorkbookComplete, onDataImported }, fields));
+    const { blob } = download();
+    fireEvent.drop(screen.getByLabelText("File drop zone"), { dataTransfer: { files: [filled(blob, row)] } });
+    const next = (name: RegExp) =>
+      waitFor(() => {
+        const b = screen.getByRole("button", { name }) as HTMLButtonElement;
+        expect(b.disabled).toBe(false);
+        return b;
+      });
+    fireEvent.click(await next(/continue/i));
+    fireEvent.click(await next(/^submit 1 row$/i));
+    await waitFor(() => expect(onWorkbookComplete).toHaveBeenCalled());
+    return { headers: onDataImported.mock.calls[0][0].headers, row: onWorkbookComplete.mock.calls[0][0][0].data };
+  }
+
+  it("is matched with no action of the user", async () => {
+    expect((await roundTrip()).row).toEqual(RESULT);
+  });
+
+  it("is matched by a saved mapping whose sources are not the labels", async () => {
+    const result = await roundTrip(saved(["Kennung", "code"], ["Nachname", "last"], ["Ort", "city"]));
+    expect(result).toEqual({ headers: ["Nachname", "Ort", "Kennung"], row: RESULT });
+  });
+
+  it("is matched when two fields have the same label", async () => {
+    const fields: FieldConfig[] = [
+      { key: "work", label: "Email", type: "string" },
+      { key: "home", label: "Email", type: "string" },
+    ];
+    expect(await roundTrip(undefined, fields, "w@x.com,h@x.com")).toEqual({
+      headers: ["Email", "home"],
+      row: { work: "w@x.com", home: "h@x.com" },
+    });
+  });
+
+  it("fills two fields from the one column of a shared source", async () => {
+    const fields: FieldConfig[] = [
+      { key: "login", label: "Login", type: "string" },
+      { key: "email", label: "Email", type: "string" },
+    ];
+    expect(await roundTrip(saved(["Mail", "email"], ["Mail", "login"]), fields, "a@x.com")).toEqual({
+      headers: ["Mail"],
+      row: { login: "a@x.com", email: "a@x.com" },
+    });
+  });
+});

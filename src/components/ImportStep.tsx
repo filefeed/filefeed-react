@@ -1,12 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
-import { Button, Divider, Group, Text, Tooltip, VisuallyHidden } from "@mantine/core";
+import { Button, Divider, Group, Text, Tooltip, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { IconUpload, IconEdit, IconAlertCircle, IconChevronDown } from "@tabler/icons-react";
 import { ReviewFilterBar } from "./ReviewFilterBar";
 import type { FieldConfig, SheetConfig } from "../types";
 import type { UseManualEntryReturn } from "../hooks/useManualEntry";
 import { useDynamicRowCount } from "../hooks/useDynamicRowCount";
+import { downloadCsv, fileColumns } from "../utils/csvFile";
 import { LAYOUT, Z_INDEX } from "../constants";
 
 export interface ImportStepProps {
@@ -20,6 +21,7 @@ export interface ImportStepProps {
   allowInvalidRows: boolean;
   triggerFilePicker: () => void;
   handleFile: (file: File) => Promise<void>;
+  offersTemplate: boolean;
   manualEntry: UseManualEntryReturn;
 }
 
@@ -55,7 +57,9 @@ export function ImportStep(props: ImportStepProps) {
 
 // ── File drop ────────────────────────────────────────────────────────
 
-function DropZone({ sheetConfig, isUploading, triggerFilePicker, handleFile, onStartManualEntry }: ImportStepProps) {
+function DropZone({
+  sheetConfig, isUploading, triggerFilePicker, handleFile, onStartManualEntry, offersTemplate,
+}: ImportStepProps) {
   const [isDragging, setIsDragging] = useState(false);
   const { fields } = sheetConfig;
   const over = (e: React.DragEvent) => {
@@ -165,6 +169,16 @@ function DropZone({ sheetConfig, isUploading, triggerFilePicker, handleFile, onS
             Enter manually
           </Button>
         </Group>
+        {offersTemplate ? (
+          <UnstyledButton
+            className="ff-link"
+            fz="sm"
+            mt="md"
+            onClick={() => downloadCsv([fileColumns(sheetConfig).map((c) => c.header)], `${sheetConfig.slug}-template.csv`)}
+          >
+            Download a template
+          </UnstyledButton>
+        ) : null}
       </div>
     </div>
   );
