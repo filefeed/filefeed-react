@@ -425,10 +425,29 @@ describe("leaving the picker", () => {
     const view = setup(xlsx({ Cover: COVER, People: PEOPLE }));
     await picker();
     expect(view.onError).not.toHaveBeenCalled();
-    act(() => leave(view));
+    await act(async () => leave(view));
     expect(view.onError).toHaveBeenCalledTimes(1);
     expect(view.onError.mock.calls[0][0].message).toBe("The file has column headers but no rows of data.");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("leaves the page alone when onError of the host throws while the importer is removed", async () => {
+    const thrown = vi.fn();
+    process.prependListener("uncaughtException", thrown);
+    const others = process.listeners("uncaughtException").slice(1);
+    others.forEach((l) => process.removeListener("uncaughtException", l));
+    const Host = ({ on }: { on: boolean }) => (
+      <><p>Host page</p>{on ? <FilefeedWorkbook config={config()} events={{ onError: () => { throw new Error("host"); } }} /> : null}</>
+    );
+    const { rerender } = render(<Host on />);
+    dropFile(xlsx({ Cover: COVER, People: PEOPLE }));
+    await picker();
+    rerender(<Host on={false} />);
+    await new Promise((r) => setTimeout(r, 20));
+    others.forEach((l) => process.on("uncaughtException", l));
+    process.removeListener("uncaughtException", thrown);
+    expect(thrown).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Host page")).toBeTruthy();
   });
 
   it("reports nothing after a choice, also when the host resets from onDataImported", async () => {

@@ -78,8 +78,9 @@ export function useFileImport({
     const { failure } = open;
     if (failure) onErrorRef.current?.({ type: "import", message: failure.message, originalError: failure });
   }, [setPicker]);
-  // Leaving the importer closes the picker too.
-  useEffect(() => closePicker, [closePicker]);
+  // Leaving the importer closes the picker too. Not inside the cleanup: an
+  // `onError` of the host that throws there would take the whole page down.
+  useEffect(() => () => queueMicrotask(closePicker), [closePicker]);
 
   /** Runs one read of a file. Only the latest one counts. */
   const runRead = useCallback(async (read: (isCurrent: () => boolean) => Promise<void>) => {
