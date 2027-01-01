@@ -376,7 +376,7 @@ export interface ProcessingContext {
   valueMappings?: Record<string, Record<string, string>>;
 }
 
-function getDateOutputFormat(format?: unknown, fallback?: string): string {
+export function getDateOutputFormat(format?: unknown, fallback?: string): string {
   if (format && typeof format === "object" && "output" in (format as object)) {
     const v = (format as { output?: unknown }).output;
     if (typeof v === "string" && v) return v;

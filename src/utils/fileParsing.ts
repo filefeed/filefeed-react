@@ -12,6 +12,8 @@ export interface ParseOptions {
   sheetName?: string;
   /** The row of the file with the headers. Rows above it are left out. Default: the first row with content. */
   headerRow?: number;
+  /** Header of the column with error messages. It reads like instructions, so the metadata row is found without it. */
+  errorsHeader?: string;
 }
 
 /** The file was read, but the sheet and header row in use give no rows, or too many. */
@@ -108,7 +110,7 @@ export function gridToImportedData(
 
   let metadataRow: MetadataRowInfo | undefined;
   if (options?.autoDetectMetadataRow) {
-    metadataRow = detectMetadataRow(rows, headers) ?? undefined;
+    metadataRow = detectMetadataRow(rows, headers.filter((h) => h !== options.errorsHeader)) ?? undefined;
     if (metadataRow) rows = rows.slice(0, metadataRow.rowIndex);
   }
 
