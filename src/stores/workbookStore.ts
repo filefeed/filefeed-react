@@ -28,15 +28,19 @@ import {
 } from "../utils/dataProcessing";
 import type { ProcessingContext } from "../utils/dataProcessing";
 import type { DateOrder } from "../utils/coerce";
-import { createRowReplacer } from "../utils/findReplace";
+import { cellText, createRowReplacer } from "../utils/findReplace";
 import type { FindReplaceRequest, RowReplacer } from "../utils/findReplace";
 import { errorsHeader } from "../utils/errorsFile";
 import { PROCESSING } from "../constants";
+import { ENGLISH } from "../texts";
+import type { Language } from "../texts";
 
 interface WorkbookActions {
   setConfig: (config: CreateWorkbookConfig) => void;
   /** Swaps the functions without touching the data or the mapping. */
   setRegistries: (config: CreateWorkbookConfig) => void;
+  /** Messages that are on the rows already stay as they are until the row is checked again. */
+  setLanguage: (language: Language) => void;
 
   setImportedData: (data: ImportedData) => void;
   clearImportedData: () => void;
@@ -67,6 +71,8 @@ interface WorkbookActions {
 interface WorkbookInternals {
   /** Day or month first per date field, as found in its column when the file was processed. */
   dateOrders: Record<string, DateOrder>;
+  /** The texts of the messages that are made here. */
+  language: Language;
 }
 
 export type WorkbookStore = WorkbookState & WorkbookInternals & WorkbookActions;
@@ -89,6 +95,7 @@ const initialState: WorkbookState & WorkbookInternals = {
   validationRegistry: undefined,
   valueMappings: {},
   dateOrders: {},
+  language: ENGLISH,
 };
 
 function getCurrentSheetConfig(state: WorkbookState): SheetConfig | undefined {
@@ -101,12 +108,13 @@ function extractValidationErrors(rows: DataRow[]): ValidationError[] {
   return out;
 }
 
-function processingContext(state: WorkbookState): ProcessingContext {
+function processingContext(state: WorkbookStore): ProcessingContext {
   const p = state.config.processing;
   return {
     dateOutputFormat: p?.dateOutputFormat,
     dateInputOrder: p?.dateInputOrder,
     valueMappings: state.valueMappings,
+    language: state.language,
   };
 }
 
@@ -117,7 +125,7 @@ function mappedKeysOf(state: WorkbookState): Set<string> {
 }
 
 /** Validates a row again after its data changed, keeping its identity. */
-function revalidate(row: DataRow, data: Record<string, unknown>, fields: FieldConfig[], state: WorkbookState): DataRow {
+function revalidate(row: DataRow, data: Record<string, unknown>, fields: FieldConfig[], state: WorkbookStore): DataRow {
   const errors = validateRow(
     data,
     fields,
@@ -137,7 +145,19 @@ function editedValue(value: unknown, field: FieldConfig, state: WorkbookStore): 
 /** What a find and replace would change, row by row. */
 export function rowReplacer(state: WorkbookStore, request: FindReplaceRequest): RowReplacer {
   const fields = getCurrentSheetConfig(state)?.fields ?? [];
-  return createRowReplacer(request, fields, (text, field) => editedValue(text, field, state));
+  // The grid shows a yes or no with the texts of the host, so that is what the user looks for and writes.
+  const yes = state.language.say("booleanTrue");
+  const no = state.language.say("booleanFalse");
+  const fromShown = (text: string) => {
+    const typed = text.trim().toLowerCase();
+    return typed === yes.toLowerCase() ? true : typed === no.toLowerCase() ? false : text;
+  };
+  return createRowReplacer(
+    request,
+    fields,
+    (text, field) => editedValue(field.type === "boolean" ? fromShown(text) : text, field, state),
+    (value, field) => (field.type === "boolean" && typeof value === "boolean" ? (value ? yes : no) : cellText(value))
+  );
 }
 
 /** Keeps the transform of a column whose target did not change. */
@@ -197,7 +217,7 @@ function warnAboutConfig(config: CreateWorkbookConfig): void {
  * checks from scratch. Necessary after any mutation (edit, delete) that
  * could create or resolve duplicate values.
  */
-function refreshUniqueness(rows: DataRow[], fields: FieldConfig[]): DataRow[] {
+function refreshUniqueness(rows: DataRow[], fields: FieldConfig[], language: Language): DataRow[] {
   const uniqueFields = fields.filter((f) => f.unique);
   if (uniqueFields.length === 0) return rows;
 
@@ -215,7 +235,7 @@ function refreshUniqueness(rows: DataRow[], fields: FieldConfig[]): DataRow[] {
     };
   });
 
-  return applyUniquenessChecks(cleaned, fields);
+  return applyUniquenessChecks(cleaned, fields, language);
 }
 
 export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
@@ -239,6 +259,10 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
         transformRegistry: { ...defaultTransforms, ...config.transformRegistry },
         validationRegistry: config.validationRegistry,
       });
+    },
+
+    setLanguage: (language) => {
+      set({ language });
     },
 
     setProcessedRows: (rows) => {
@@ -296,7 +320,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       });
 
       // Error messages are never data, however near the header is to a field.
-      const errors = errorsHeader(sheetConfig);
+      const errors = errorsHeader(sheetConfig, state.language);
       const headers = data.headers.filter((h) => h !== errors);
       generateAutoMappingAsync(
         headers,
@@ -391,7 +415,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
 
       if (runId !== processingRunId) return false;
 
-      const final = applyUniquenessChecks(processed, fields);
+      const final = applyUniquenessChecks(processed, fields, state.language);
       set({
         processedData: final,
         validationErrors: extractValidationErrors(final),
@@ -568,7 +592,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
         };
       }
 
-      const final = refreshUniqueness(updated, fields);
+      const final = refreshUniqueness(updated, fields, state.language);
       set({
         processedData: final,
         validationErrors: extractValidationErrors(final),
@@ -594,7 +618,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       const updatedData = state.processedData.slice();
       updatedData[idx] = updatedRow;
 
-      const final = refreshUniqueness(updatedData, sheetConfig.fields);
+      const final = refreshUniqueness(updatedData, sheetConfig.fields, state.language);
       set({
         processedData: final,
         validationErrors: extractValidationErrors(final),
@@ -617,7 +641,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       });
       if (cells === 0) return 0;
 
-      const final = refreshUniqueness(updated, fields);
+      const final = refreshUniqueness(updated, fields, state.language);
       set({
         processedData: final,
         validationErrors: extractValidationErrors(final),
@@ -630,7 +654,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       const sheetConfig = getCurrentSheetConfig(state);
       const filtered = state.processedData.filter((row) => row.id !== rowId);
       const final = sheetConfig
-        ? refreshUniqueness(filtered, sheetConfig.fields)
+        ? refreshUniqueness(filtered, sheetConfig.fields, state.language)
         : filtered;
       set({
         processedData: final,
@@ -643,7 +667,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       const sheetConfig = getCurrentSheetConfig(state);
       const kept = state.processedData.filter((row) => row.isValid);
       const final = sheetConfig
-        ? refreshUniqueness(kept, sheetConfig.fields)
+        ? refreshUniqueness(kept, sheetConfig.fields, state.language)
         : kept;
       set({
         processedData: final,
@@ -662,7 +686,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
 
     reset: () => {
       processingRunId++;
-      set(initialState);
+      set({ ...initialState, language: get().language });
     },
   }));
 };

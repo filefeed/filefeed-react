@@ -5,11 +5,13 @@ import type {
 } from "../types";
 import { errorsHeader as errorsHeaderOf } from "../utils/errorsFile";
 import type { SheetPreview } from "../utils/filePreview";
+import type { Language } from "../texts";
 
 interface UseFileImportArgs {
   config: CreateWorkbookConfig;
   onImported: (data: ImportedData) => void;
   onError?: (error: { type: "import"; message: string; originalError?: unknown }) => void;
+  language: Language;
 }
 
 /** An opened file: what is in it, and how it was read. The rows are not kept here. */
@@ -39,6 +41,7 @@ export function useFileImport({
   config,
   onImported,
   onError,
+  language,
 }: UseFileImportArgs) {
   const [isUploading, setIsUploading] = useState(false);
   const mountedRef = useRef(true);
@@ -46,6 +49,8 @@ export function useFileImport({
   const onErrorRef = useRef(onError);
   onImportedRef.current = onImported;
   onErrorRef.current = onError;
+  const languageRef = useRef(language);
+  languageRef.current = language;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -57,7 +62,7 @@ export function useFileImport({
   const autoDetectMetadataRow = config?.processing?.autoDetectMetadataRow;
   const skipRows = config?.processing?.skipRows;
   const sheet = config?.sheets?.[0];
-  const errorsHeader = useMemo(() => sheet && errorsHeaderOf(sheet), [sheet]);
+  const errorsHeader = useMemo(() => sheet && errorsHeaderOf(sheet, language), [sheet, language]);
 
   const latestRef = useRef(0);
   /** The file behind the imported data. */
@@ -98,7 +103,7 @@ export function useFileImport({
         setPicker(null);
         onErrorRef.current?.({
           type: "import",
-          message: error instanceof Error ? error.message : "The file could not be read.",
+          message: error instanceof Error ? error.message : languageRef.current.say("fileUnreadable"),
           originalError: error,
         });
       }
@@ -113,20 +118,20 @@ export function useFileImport({
     const ext = file.name.toLowerCase();
     const isCSV = /\.(csv|tsv|txt)$/.test(ext);
     const isExcel = ext.endsWith(".xlsx") || ext.endsWith(".xls");
+    const { say, megabytes } = languageRef.current;
 
     if (!isCSV && !isExcel) {
       onErrorRef.current?.({
         type: "import",
-        message: `"${file.name}" is not a supported file. Use .csv, .tsv, .txt, .xlsx or .xls.`,
+        message: say("fileUnsupported", { name: file.name }),
       });
       return;
     }
 
     if (maxFileSize && file.size > maxFileSize) {
-      const sizeMB = (maxFileSize / (1024 * 1024)).toFixed(1);
       onErrorRef.current?.({
         type: "import",
-        message: `The file is ${(file.size / (1024 * 1024)).toFixed(1)} MB. The limit is ${sizeMB} MB.`,
+        message: say("fileTooLarge", { size: megabytes(file.size), limit: megabytes(maxFileSize) }),
       });
       return;
     }
@@ -135,7 +140,10 @@ export function useFileImport({
     await runRead(async (isCurrent) => {
       const { readNewFile } = await import("../utils/fileParsing");
       const options = { autoDetectMetadataRow, skipRows, errorsHeader };
-      const { sheets, sheetName, data, error } = await readNewFile(file, isCSV, maxRows, options);
+      const { sheets, sheetName, data, error } = await readNewFile(file, isCSV, maxRows, {
+        ...options,
+        language: languageRef.current,
+      });
       if (!isCurrent()) return;
       const opened: FileSource = { file, isCSV, sheets, maxRows, options };
       if (data) {
@@ -173,7 +181,11 @@ export function useFileImport({
       await runRead(async (isCurrent) => {
         const { parseCSV, parseExcel } = await import("../utils/fileParsing");
         const parse = opened.isCSV ? parseCSV : parseExcel;
-        const data = await parse(opened.file, opened.maxRows, { ...opened.options, ...choice });
+        const data = await parse(opened.file, opened.maxRows, {
+          ...opened.options,
+          language: languageRef.current,
+          ...choice,
+        });
         if (!isCurrent()) return;
         setSource(opened);
         setPicker(null);

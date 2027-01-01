@@ -36,7 +36,7 @@ export function buildManualRows(
       );
       return { ...row, id: `manual-row-${index}` };
     });
-  return applyUniquenessChecks(rows, fields);
+  return applyUniquenessChecks(rows, fields, context?.language);
 }
 
 export interface UseManualEntryReturn {

@@ -4,6 +4,8 @@ import type { ImportedData, MetadataRowInfo } from "../types";
 import { decodeText } from "./decodeText";
 import { isEmptyCell, previewOf } from "./filePreview";
 import type { SheetPreview } from "./filePreview";
+import { ENGLISH } from "../texts";
+import type { Language } from "../texts";
 
 export interface ParseOptions {
   autoDetectMetadataRow?: boolean;
@@ -14,6 +16,8 @@ export interface ParseOptions {
   headerRow?: number;
   /** Header of the column with error messages. It reads like instructions, so the metadata row is found without it. */
   errorsHeader?: string;
+  /** The texts of the error messages and of the names for columns without a header. Default English. */
+  language?: Language;
 }
 
 /** The file was read, but the sheet and header row in use give no rows, or too many. */
@@ -59,19 +63,18 @@ export function gridToImportedData(
   maxRows?: number,
   options?: ParseOptions
 ): ImportedData {
+  const { say } = options?.language ?? ENGLISH;
   const skip = new Set(options?.skipRows ?? []);
   const isKept = (row: unknown[], i: number) => !skip.has(i + 1) && row.some((c) => !isEmptyCell(c));
   const first = options?.headerRow ?? 1;
   const headerIndex = grid.findIndex((row, i) => i + 1 >= first && isKept(row, i));
 
-  if (headerIndex < 0) throw new UnusableTableError("The file is empty.");
+  if (headerIndex < 0) throw new UnusableTableError(say("fileEmpty"));
   const headerRow = grid[headerIndex];
   const body = grid.filter((row, i) => i > headerIndex && isKept(row, i));
-  if (body.length === 0) throw new UnusableTableError("The file has column headers but no rows of data.");
+  if (body.length === 0) throw new UnusableTableError(say("fileNoRows"));
   if (maxRows != null && body.length > maxRows) {
-    throw new UnusableTableError(
-      `The file has ${body.length.toLocaleString("en-US")} rows. The limit is ${maxRows.toLocaleString("en-US")}.`
-    );
+    throw new UnusableTableError(say("fileTooManyRows", { count: body.length, limit: maxRows }));
   }
 
   let width = headerRow.length;
@@ -90,7 +93,8 @@ export function gridToImportedData(
     let name = String(headerRow[index] ?? "").trim();
     if (!name) {
       if (!body.some((row) => !isEmptyCell(row[index]))) continue;
-      name = `Column ${index + 1}`;
+      const number = String(index + 1);
+      name = say("fileUnnamedColumn", { number }).trim() || number;
     }
     const base = name;
     for (let n = 2; used.has(name); n++) name = `${base}_${n}`;
@@ -159,7 +163,7 @@ function findQuoteError({ data, errors }: ParseResult<string[]>) {
 }
 
 /** Parses in slices and hands control back between them, so the page stays responsive. */
-function parseCsvText(text: string): Promise<unknown[][]> {
+function parseCsvText(text: string, { say }: Language): Promise<unknown[][]> {
   // Papa Parse guesses the line end from the first 1 MB. A CR at the end of it, without its LF, can make the guess CR.
   const cutsLineEnd = text.startsWith("\r\n", CSV_CHUNK_CHARS - 1);
   const chunkSize = cutsLineEnd ? CSV_CHUNK_CHARS - 1 : CSV_CHUNK_CHARS;
@@ -176,13 +180,7 @@ function parseCsvText(text: string): Promise<unknown[][]> {
         if (quoteError) {
           failed = true;
           parser.abort();
-          reject(
-            new Error(
-              `The file could not be read: there is a stray or unclosed quote near row ${
-                grid.length + (quoteError.row ?? 0) + 1
-              }.`
-            )
-          );
+          reject(new Error(say("fileStrayQuote", { row: String(grid.length + (quoteError.row ?? 0) + 1) })));
           return;
         }
         for (const row of result.data) grid.push(row);
@@ -206,22 +204,21 @@ interface RawTable {
   previews: (skipped: ReadonlySet<number>) => SheetPreview[];
 }
 
-async function readCsvTable(file: File): Promise<RawTable> {
-  const text = await decodeText(new Uint8Array(await readFile(file)));
-  const grid = await parseCsvText(text);
+async function readCsvTable(file: File, language: Language): Promise<RawTable> {
+  const text = await decodeText(new Uint8Array(await readFile(file, language)));
+  const grid = await parseCsvText(text, language);
   return { type: "csv", grid, previews: (skipped) => [previewOf(grid.length, (i) => grid[i], skipped)] };
 }
 
-const EXCEL_IN_MEMORY_LIMIT = 50 * 1024 * 1024;
+const EXCEL_IN_MEMORY_LIMIT_MB = 50;
 
-async function readExcelTable(file: File, sheetName?: string): Promise<RawTable> {
-  if (file.size > EXCEL_IN_MEMORY_LIMIT) {
-    throw new Error(
-      `The Excel file is ${(file.size / (1024 * 1024)).toFixed(1)} MB. The limit is 50 MB. Save it as CSV to import more.`
-    );
+async function readExcelTable(file: File, language: Language, sheetName?: string): Promise<RawTable> {
+  if (file.size > EXCEL_IN_MEMORY_LIMIT_MB * 1024 * 1024) {
+    const { say, megabytes } = language;
+    throw new Error(say("fileExcelTooLarge", { size: megabytes(file.size), limit: String(EXCEL_IN_MEMORY_LIMIT_MB) }));
   }
-  const [{ readExcelContent }, buffer] = await Promise.all([import("./readExcel"), readFile(file)]);
-  return { type: "excel", ...readExcelContent(new Uint8Array(buffer), sheetName) };
+  const [{ readExcelContent }, buffer] = await Promise.all([import("./readExcel"), readFile(file, language)]);
+  return { type: "excel", ...readExcelContent(new Uint8Array(buffer), sheetName, language) };
 }
 
 const toImportedData = (file: File, table: RawTable, maxRows?: number, options?: ParseOptions): ImportedData =>
@@ -233,10 +230,15 @@ const toImportedData = (file: File, table: RawTable, maxRows?: number, options?:
   );
 
 export const parseCSV = async (file: File, maxRows?: number, options?: ParseOptions): Promise<ImportedData> =>
-  toImportedData(file, await readCsvTable(file), maxRows, options);
+  toImportedData(file, await readCsvTable(file, options?.language ?? ENGLISH), maxRows, options);
 
 export const parseExcel = async (file: File, maxRows?: number, options?: ParseOptions): Promise<ImportedData> =>
-  toImportedData(file, await readExcelTable(file, options?.sheetName), maxRows, options);
+  toImportedData(
+    file,
+    await readExcelTable(file, options?.language ?? ENGLISH, options?.sheetName),
+    maxRows,
+    options
+  );
 
 export interface FirstRead {
   /** The sheets the user can choose from. A CSV file counts as one. */
@@ -255,7 +257,8 @@ export async function readNewFile(
   maxRows?: number,
   options?: ParseOptions
 ): Promise<FirstRead> {
-  const table = isCSV ? await readCsvTable(file) : await readExcelTable(file);
+  const language = options?.language ?? ENGLISH;
+  const table = isCSV ? await readCsvTable(file, language) : await readExcelTable(file, language);
   const found = { sheets: table.previews(new Set(options?.skipRows ?? [])), sheetName: table.sheetName };
   try {
     return { ...found, data: toImportedData(file, table, maxRows, options) };
@@ -265,11 +268,11 @@ export async function readNewFile(
   }
 }
 
-function readFile(file: File): Promise<ArrayBuffer> {
+function readFile(file: File, { say }: Language): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(new Error("The file could not be read."));
+    reader.onerror = () => reject(new Error(say("fileUnreadable")));
     reader.readAsArrayBuffer(file);
   });
 }

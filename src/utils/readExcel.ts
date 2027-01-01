@@ -2,6 +2,8 @@ import { read, utils, SSF } from "xlsx";
 import type { CellObject, WorkBook, WorkSheet } from "xlsx";
 import { previewOf } from "./filePreview";
 import type { SheetPreview } from "./filePreview";
+import { ENGLISH } from "../texts";
+import type { Language } from "../texts";
 
 const pad = (n: number, len = 2): string => String(n).padStart(len, "0");
 
@@ -65,7 +67,7 @@ export interface ExcelContent {
 }
 
 /** Reads one sheet: the one with this name, or the default one. */
-export function readExcelContent(bytes: Uint8Array, name?: string): ExcelContent {
+export function readExcelContent(bytes: Uint8Array, name?: string, { say }: Language = ENGLISH): ExcelContent {
   let workbook: WorkBook;
   try {
     workbook = read(bytes, {
@@ -78,11 +80,7 @@ export function readExcelContent(bytes: Uint8Array, name?: string): ExcelContent
     });
   } catch (err) {
     const reason = err instanceof Error ? err.message : "";
-    throw new Error(
-      /password/i.test(reason)
-        ? "The Excel file is protected with a password. Remove the password and try again."
-        : "The Excel file could not be read. It may be damaged or not a real Excel file."
-    );
+    throw new Error(say(/password/i.test(reason) ? "fileExcelPassword" : "fileExcelDamaged"));
   }
   const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
   const sheetName = name ?? pickSheet(workbook);

@@ -13,6 +13,7 @@ import type { RowFilter } from "../hooks/useManualEntry";
 import type { WorkbookStore } from "../stores/workbookStore";
 import type { SheetConfig, FieldConfig, DataRow } from "../types";
 import { LAYOUT, Z_INDEX } from "../constants";
+import { useLanguage } from "../provider/LanguageContext";
 import {
   extractInvalidEnumValuesFromProcessed,
   suggestValueMapping,
@@ -50,6 +51,7 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, disabled, o
   const [opened, setOpened] = useState(false);
   const [selected, setSelected] = useState<string | null>(suggestion?.target ?? null);
   const [applyToAll, setApplyToAll] = useState(occurrences > 1);
+  const { say } = useLanguage();
 
   useEffect(() => {
     if (opened) {
@@ -85,7 +87,7 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, disabled, o
           type="button"
           className="ff-cell"
           disabled={disabled}
-          aria-label={`${field.label}: ${rawValue} is not an allowed value. Choose a replacement.`}
+          aria-label={say("enumCell", { label: field.label, value: rawValue })}
           onClick={() => setOpened((o) => !o)}
           style={{
             display: "flex",
@@ -95,7 +97,7 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, disabled, o
             color: "var(--ff-warning)",
             fontWeight: 500,
           }}
-          title={`Allowed values: ${field.enum?.join(", ")}`}
+          title={say("enumAllowed", { values: (field.enum ?? []).join(say("separator")) })}
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6, overflow: "hidden" }}>
             <IconAlertTriangle size={12} />
@@ -118,11 +120,11 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, disabled, o
           </Box>
 
           <Select
-            label="Replace with"
+            label={say("enumReplace")}
             value={selected}
             onChange={setSelected}
             data={enumOptions}
-            placeholder="Choose a value"
+            placeholder={say("enumChoose")}
             classNames={{ input: "ff-input", dropdown: "ff-dropdown" }}
             comboboxProps={popoverComboboxProps}
             size="sm"
@@ -131,7 +133,7 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, disabled, o
 
           {occurrences > 1 && (
             <Checkbox
-              label={`Replace in all ${occurrences.toLocaleString("en-US")} rows with this value`}
+              label={say("enumReplaceAll", { count: occurrences })}
               checked={applyToAll}
               onChange={(e) => setApplyToAll(e.currentTarget.checked)}
               size="sm"
@@ -140,10 +142,10 @@ function EnumCellPopover({ field, rawValue, occurrences, suggestion, disabled, o
 
           <Group justify="flex-end" gap="xs">
             <Button size="xs" className="ff-btn-secondary" onClick={() => setOpened(false)}>
-              Cancel
+              {say("enumCancel")}
             </Button>
             <Button size="xs" className="ff-btn-primary" onClick={handleApply} disabled={!selected}>
-              Apply
+              {say("enumConfirm")}
             </Button>
           </Group>
         </Stack>
@@ -228,13 +230,14 @@ interface ReviewRowProps {
 const ReviewRow = React.memo(function ReviewRow({
   row, columns, readOnly, invalidEnumCounts, updateRowData, bulkApplyValueMappings, deleteRow, onEditStart, resolveSuggestion,
 }: ReviewRowProps) {
+  const { say } = useLanguage();
   return (
     <tr onFocus={() => onEditStart(row.id)} data-ff-row={row.id} data-ff-valid={row.isValid}>
       {columns.map((field) => {
         const value = cellText(row.data[field.key]);
         const error = row.errors.find((e) => e.field === field.key)?.message;
-        const options = optionsFor(field);
-        const wrongEnum = field.type === "enum" && Boolean(options) && value !== "" && !options!.includes(value);
+        const options = optionsFor(field, say);
+        const wrongEnum = field.type === "enum" && Boolean(options) && value !== "" && !options!.some((o) => o.value === value);
         return (
           <td
             key={field.key}
@@ -270,9 +273,9 @@ const ReviewRow = React.memo(function ReviewRow({
                   onChange={(e) => updateRowData(row.id, field.key, e.target.value)}
                 >
                   <option value=""></option>
-                  {value && !options.includes(value) ? <option value={value}>{value}</option> : null}
+                  {value && !options.some((o) => o.value === value) ? <option value={value}>{value}</option> : null}
                   {options.map((o) => (
-                    <option key={o} value={o}>{o}</option>
+                    <option key={o.value} value={o.value}>{o.label}</option>
                   ))}
                 </select>
                 <SelectArrow />
@@ -295,8 +298,8 @@ const ReviewRow = React.memo(function ReviewRow({
         <button
           type="button"
           disabled={readOnly}
-          aria-label="Delete row"
-          title="Delete row"
+          aria-label={say("reviewDeleteRow")}
+          title={say("reviewDeleteRow")}
           onClick={() => deleteRow(row.id)}
           style={{
             display: "inline-flex",
@@ -326,6 +329,7 @@ function ValueMappingBar({
   disabled: boolean;
   onApplyAll: () => void;
 }) {
+  const { say } = useLanguage();
   if (count === 0) return null;
   return (
     <Group
@@ -339,10 +343,9 @@ function ValueMappingBar({
       <Group gap="xs" style={{ flex: "1 1 260px" }}>
         <IconAlertTriangle size={16} aria-hidden="true" style={{ color: "var(--ff-warning)" }} />
         <Text size="sm" c="var(--ff-warning)">
-          {count} {count === 1 ? "value is" : "different values are"} not allowed in {columnCount}{" "}
-          {columnCount === 1 ? "column" : "columns"}. Click a highlighted cell to replace it.
+          {say("enumProblem", { count, columns: columnCount })}
         </Text>
-        {aiLoading ? <Loader size={14} color="var(--ff-warning)" aria-label="Looking for suggestions" /> : null}
+        {aiLoading ? <Loader size={14} color="var(--ff-warning)" aria-label={say("enumLoading")} /> : null}
       </Group>
       {bulkCount > 0 ? (
         <Button
@@ -352,7 +355,7 @@ function ValueMappingBar({
           onClick={onApplyAll}
           disabled={disabled || aiLoading}
         >
-          Apply {bulkCount} {bulkCount === 1 ? "suggestion" : "suggestions"}
+          {say("enumApply", { count: bulkCount })}
         </Button>
       ) : null}
     </Group>
@@ -432,6 +435,8 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
   const bulkApplyValueMappings = useStore(store, (s) => s.bulkApplyValueMappings);
   const aiSuggestEndpoint = useStore(store, (s) => s.config.aiSuggestEndpoint);
 
+  const language = useLanguage();
+  const { say } = language;
   const [filter, setFilter] = useState<RowFilter>("all");
   /** Stays in the list while it is being edited, even once it no longer fits the filter. */
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
@@ -511,16 +516,18 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
 
   const downloadInvalidRows = () => {
     const { processedData: latest, config } = store.getState();
-    downloadCsv(errorRowsTable(latest, sheetConfig, columns, config.processing), `${sheetConfig.slug}-errors.csv`);
+    downloadCsv(
+      errorRowsTable(latest, sheetConfig, columns, config.processing, language),
+      say("errorsFileName", { slug: sheetConfig.slug })
+    );
   };
 
   const blocked = counts.invalid > 0 && !allowInvalidRows;
-  const rowsLabel = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"}`;
 
   return (
     <div data-ff-part="review-step">
       <Group justify="space-between" align="center" gap="sm">
-        <Text size="sm" fw={600}>Review and fix</Text>
+        <Text size="sm" fw={600}>{say("reviewTitle")}</Text>
         <Group gap="xs">
           <ReviewFilterBar
             counts={counts}
@@ -541,20 +548,20 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
             onClick={() => setIsReplacing((open) => !open)}
             disabled={readOnly}
           >
-            Find and replace
+            {say("reviewReplace")}
           </Button>
           {counts.invalid > 0 ? (
             <Button size="xs" className="ff-btn-secondary" onClick={downloadInvalidRows} disabled={readOnly}>
-              Download rows with errors
+              {say("reviewDownload")}
             </Button>
           ) : null}
           {counts.invalid > 0 && !isLoading ? (
             <Button size="xs" className="ff-btn-danger" onClick={deleteInvalidRows} disabled={readOnly}>
-              Delete {rowsLabel(counts.invalid)} with errors
+              {say("reviewDelete", { count: counts.invalid })}
             </Button>
           ) : null}
           <Button size="xs" className="ff-btn-secondary" onClick={onBack} disabled={isSubmitting}>
-            Back to mapping
+            {say("reviewBack")}
           </Button>
           <Button
             size="xs"
@@ -563,7 +570,7 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
             loading={isSubmitting}
             disabled={isLoading || counts.all === 0 || blocked}
           >
-            {counts.all === 0 || isLoading ? "Submit" : `Submit ${rowsLabel(counts.all)}`}
+            {counts.all === 0 || isLoading ? say("reviewSubmit") : say("reviewSubmitRows", { count: counts.all })}
           </Button>
         </Group>
       </Group>
@@ -584,8 +591,7 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
 
       {blocked && !isLoading ? (
         <Text size="sm" c="var(--ff-text-secondary)" mb="sm" role="status" data-ff-part="submit-blocked">
-          {rowsLabel(counts.invalid)} {counts.invalid === 1 ? "has" : "have"} errors. Fix or delete{" "}
-          {counts.invalid === 1 ? "it" : "them"} to submit.
+          {say("reviewBlocked", { count: counts.invalid })}
         </Text>
       ) : null}
 
@@ -609,7 +615,7 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
         style={{ maxHeight: LAYOUT.REVIEW_VIEWPORT_HEIGHT, overflow: "auto", border: LINE, borderRadius: 8 }}
       >
         <table
-          aria-label="Imported rows"
+          aria-label={say("reviewTable")}
           aria-rowcount={rows.length}
           style={{
             width: "100%",
@@ -632,7 +638,7 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
                 </th>
               ))}
               <th scope="col" style={{ ...HEAD_CELL, borderRight: 0 }}>
-                <VisuallyHidden>Actions</VisuallyHidden>
+                <VisuallyHidden>{say("reviewActionsHead")}</VisuallyHidden>
               </th>
             </tr>
           </thead>
@@ -656,7 +662,7 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
             {rows.length === 0 && !isLoading ? (
               <tr>
                 <td colSpan={columns.length + 1} style={{ padding: "28px 12px", textAlign: "center", color: "var(--ff-text-muted)" }}>
-                  {filter === "invalid" ? "No rows with errors." : filter === "valid" ? "No valid rows yet." : "No rows left."}
+                  {say(filter === "invalid" ? "reviewNoInvalidRows" : filter === "valid" ? "reviewNoValidRows" : "reviewNoRows")}
                 </td>
               </tr>
             ) : null}
