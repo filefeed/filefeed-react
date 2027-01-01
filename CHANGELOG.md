@@ -11,6 +11,7 @@ This package follows [semantic versioning](https://semver.org).
 ### Fixed
 
 - A date typed into a review cell in another format than the grid shows is read in the order of its column. In a column with `12/25/2026`, `03/04/2026` typed by hand is now March 4. Before, it became April 3.
+- **Other names for a field.** `alternativeNames` on a field, default none: a column is matched with each of these names the same way as with the label. For example, `{ key: "dateOfBirth", label: "Date of birth", type: "date", alternativeNames: ["DOB", "Birth date"] }` takes the columns "DOB" and "birth_date". The names are also sent to `aiColumnSuggestEndpoint`. In development, the console warns when two fields share a name.
 
 ## 1.0.0
 

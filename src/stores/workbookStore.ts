@@ -23,6 +23,8 @@ import {
   coerceEditedValue,
   sourceRowIndex,
   withInferredDateOrders,
+  nameIdentity,
+  namesOf,
 } from "../utils/dataProcessing";
 import type { ProcessingContext } from "../utils/dataProcessing";
 import type { DateOrder } from "../utils/coerce";
@@ -164,9 +166,17 @@ function warnAboutConfig(config: CreateWorkbookConfig): void {
   }
   const transforms = { ...defaultTransforms, ...config.transformRegistry };
   const seen = new Set<string>();
+  const nameOwners = new Map<string, string>();
   for (const f of sheet.fields) {
     if (seen.has(f.key)) warn(`Field key "${f.key}" is used more than once.`);
     seen.add(f.key);
+    for (const [id, name] of new Map(namesOf(f).map((n) => [nameIdentity(n), n]))) {
+      const owner = nameOwners.get(id);
+      if (owner === undefined) nameOwners.set(id, f.key);
+      else if (owner !== f.key) {
+        warn(`Fields "${owner}" and "${f.key}" share the name "${name}", so a column with that name can go to the wrong one.`);
+      }
+    }
     if (f.defaultTransform && !transforms[f.defaultTransform]) {
       warn(`Field "${f.key}" uses the transform "${f.defaultTransform}", which is not registered.`);
     }

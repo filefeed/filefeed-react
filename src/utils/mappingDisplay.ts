@@ -1,4 +1,5 @@
 import type { FieldConfig } from "../types";
+import { nameIdentity, namesOf } from "./dataProcessing";
 
 /** ALL CAPS or snake_case headers read better in monospace. */
 export function headerLooksLikeCode(header: string): boolean {
@@ -8,10 +9,8 @@ export function headerLooksLikeCode(header: string): boolean {
   return /[A-Z]/.test(h) && !/[a-z]/.test(h);
 }
 
-const normalizeName = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-
-/** Header equals the target label or key once punctuation and case are ignored. */
+/** Header equals one of the names of the field once punctuation and case are ignored. */
 export function isExactHeaderMatch(header: string, field: FieldConfig): boolean {
-  const h = normalizeName(header);
-  return h.length > 0 && (h === normalizeName(field.label) || h === normalizeName(field.key));
+  const h = nameIdentity(header);
+  return h.length > 0 && namesOf(field).some((n) => nameIdentity(n) === h);
 }
