@@ -6,6 +6,8 @@ import { IconTrash, IconSparkles, IconAlertTriangle, IconChevronDown } from "@ta
 import { useStore } from "zustand";
 import type { StoreApi } from "zustand/vanilla";
 import { ReviewFilterBar } from "./ReviewFilterBar";
+import { FindReplacePanel } from "./FindReplacePanel";
+import { focusWithin } from "./SourcePicker";
 import { CellError, SelectArrow, inputModeFor, optionsFor } from "./ImportStep";
 import type { RowFilter } from "../hooks/useManualEntry";
 import type { WorkbookStore } from "../stores/workbookStore";
@@ -17,6 +19,7 @@ import {
   type UniqueValueBucket,
   type ValueMappingSuggestion,
 } from "../utils/valueMapping";
+import { cellText } from "../utils/findReplace";
 
 const LINE = "1px solid var(--ff-border)";
 const ROW_H = LAYOUT.REVIEW_ROW_HEIGHT;
@@ -226,8 +229,7 @@ const ReviewRow = React.memo(function ReviewRow({
   return (
     <tr onFocus={() => onEditStart(row.id)} data-ff-row={row.id} data-ff-valid={row.isValid}>
       {columns.map((field) => {
-        const raw = row.data[field.key];
-        const value = raw == null ? "" : String(raw);
+        const value = cellText(row.data[field.key]);
         const error = row.errors.find((e) => e.field === field.key)?.message;
         const options = optionsFor(field);
         const wrongEnum = field.type === "enum" && Boolean(options) && value !== "" && !options!.includes(value);
@@ -432,6 +434,8 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
   /** Stays in the list while it is being edited, even once it no longer fits the filter. */
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const readOnly = isLoading || isSubmitting;
+  const [isReplacing, setIsReplacing] = useState(false);
+  const replaceButtonRef = useRef<HTMLButtonElement | null>(null);
 
   // Mapped fields, plus required ones the file did not have, so that every
   // error on a row has a cell where it can be seen and fixed.
@@ -522,6 +526,16 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
             }}
             isLoading={isLoading}
           />
+          <Button
+            ref={replaceButtonRef}
+            size="xs"
+            className="ff-btn-secondary"
+            aria-expanded={isReplacing}
+            onClick={() => setIsReplacing((open) => !open)}
+            disabled={readOnly}
+          >
+            Find and replace
+          </Button>
           {counts.invalid > 0 && !isLoading ? (
             <Button size="xs" className="ff-btn-danger" onClick={deleteInvalidRows} disabled={readOnly}>
               Delete {rowsLabel(counts.invalid)} with errors
@@ -543,6 +557,18 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
       </Group>
 
       <Divider my="sm" color="var(--ff-border)" />
+
+      {isReplacing ? (
+        <FindReplacePanel
+          store={store}
+          columns={columns}
+          disabled={readOnly}
+          onClose={() => {
+            setIsReplacing(false);
+            focusWithin(replaceButtonRef.current);
+          }}
+        />
+      ) : null}
 
       {blocked && !isLoading ? (
         <Text size="sm" c="var(--ff-text-secondary)" mb="sm" role="status" data-ff-part="submit-blocked">

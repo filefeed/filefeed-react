@@ -25,6 +25,9 @@ import {
   withInferredDateOrders,
 } from "../utils/dataProcessing";
 import type { ProcessingContext } from "../utils/dataProcessing";
+import type { DateOrder } from "../utils/coerce";
+import { createRowReplacer } from "../utils/findReplace";
+import type { FindReplaceRequest, RowReplacer } from "../utils/findReplace";
 import { PROCESSING } from "../constants";
 
 interface WorkbookActions {
@@ -47,6 +50,8 @@ interface WorkbookActions {
   cancelProcessing: () => void;
   setProcessedRows: (rows: DataRow[]) => void;
   updateRowData: (rowId: string, fieldKey: string, value: unknown) => void;
+  /** Changes every matching cell in one pass. Returns how many cells changed. */
+  replaceInRows: (request: FindReplaceRequest) => number;
   deleteRow: (rowId: string) => void;
   deleteInvalidRows: () => void;
 
@@ -56,9 +61,14 @@ interface WorkbookActions {
   reset: () => void;
 }
 
-export type WorkbookStore = WorkbookState & WorkbookActions;
+interface WorkbookInternals {
+  /** Day or month first per date field, as found in its column when the file was processed. */
+  dateOrders: Record<string, DateOrder>;
+}
 
-const initialState: WorkbookState = {
+export type WorkbookStore = WorkbookState & WorkbookInternals & WorkbookActions;
+
+const initialState: WorkbookState & WorkbookInternals = {
   config: {
     name: "",
     sheets: [],
@@ -75,6 +85,7 @@ const initialState: WorkbookState = {
   transformRegistry: defaultTransforms,
   validationRegistry: undefined,
   valueMappings: {},
+  dateOrders: {},
 };
 
 function getCurrentSheetConfig(state: WorkbookState): SheetConfig | undefined {
@@ -113,6 +124,17 @@ function revalidate(row: DataRow, data: Record<string, unknown>, fields: FieldCo
     processingContext(state)
   );
   return { ...row, data, errors, isValid: !hasBlockingError(errors) };
+}
+
+/** The value of a cell after an edit in the review step. */
+function editedValue(value: unknown, field: FieldConfig, state: WorkbookStore): unknown {
+  return coerceEditedValue(value, field, processingContext(state), state.dateOrders[field.key]);
+}
+
+/** What a find and replace would change, row by row. */
+export function rowReplacer(state: WorkbookStore, request: FindReplaceRequest): RowReplacer {
+  const fields = getCurrentSheetConfig(state)?.fields ?? [];
+  return createRowReplacer(request, fields, (text, field) => editedValue(text, field, state));
 }
 
 /** Keeps the transform of a column whose target did not change. */
@@ -295,6 +317,14 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       set({ isLoading: true, processingProgress: 0 });
 
       const context = withInferredDateOrders(processingContext(state), rows, fields, pipeline);
+      // Found per source column; an edit in the review step only knows the field.
+      const dateOrders: Record<string, DateOrder> = {};
+      for (const { source, target } of pipeline?.fieldMappings ?? []) {
+        const order = context.dateOrders?.[source];
+        if (order) dateOrders[target] = order;
+      }
+      set({ dateOrders });
+
       const BATCH =
         state.config?.processing?.chunkSize && state.config.processing.chunkSize > 0
           ? state.config.processing.chunkSize
@@ -542,7 +572,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       const row = state.processedData[idx];
       const field = sheetConfig.fields.find((f) => f.key === fieldKey);
       if (!field) return;
-      const coerced = coerceEditedValue(value, field, processingContext(state));
+      const coerced = editedValue(value, field, state);
       if (Object.is(coerced, row.data[fieldKey])) return;
       const updatedRow = revalidate(row, { ...row.data, [fieldKey]: coerced }, sheetConfig.fields, state);
 
@@ -554,6 +584,30 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
         processedData: final,
         validationErrors: extractValidationErrors(final),
       });
+    },
+
+    replaceInRows: (request) => {
+      const state = get();
+      const sheetConfig = getCurrentSheetConfig(state);
+      if (!sheetConfig) return 0;
+      const fields = sheetConfig.fields;
+      const replacer = rowReplacer(state, request);
+
+      let cells = 0;
+      const updated = state.processedData.map((row) => {
+        const changes = replacer(row);
+        if (!changes) return row;
+        cells += Object.keys(changes).length;
+        return revalidate(row, { ...row.data, ...changes }, fields, state);
+      });
+      if (cells === 0) return 0;
+
+      const final = refreshUniqueness(updated, fields);
+      set({
+        processedData: final,
+        validationErrors: extractValidationErrors(final),
+      });
+      return cells;
     },
 
     deleteRow: (rowId) => {

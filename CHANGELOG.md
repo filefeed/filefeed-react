@@ -6,6 +6,11 @@ This package follows [semantic versioning](https://semver.org).
 
 - **The user can choose the Excel sheet and the header row.** On by default, with no option: a line above the mapping table says what is used, and "Change" opens the file to pick another one. For example, in a file with a title in row 1 and the column names in row 3, the user clicks row 3. `onDataImported` then fires again, and its data now has `sheetName` and `headerRow`.
 - **A template file on the first step.** `processing.templateDownload`, default `true`: the link "Download a template" gives the user a CSV file with the column names the importer expects. For example, `processing={{ templateDownload: false }}` hides the link. It is also hidden while `processing.skipRows` has a row number, because a row added to the template could be a skipped one.
+- **Find and replace in the review step.** On by default, with no option: "Find and replace" above the grid changes a value in every row at once, in all columns or in one, also in rows that the filter hides. For example, the user finds "N/A" in the column "Hire date", leaves "Replace with" empty, and 500 cells are cleared in one click.
+
+### Fixed
+
+- A date typed into a review cell in another format than the grid shows is read in the order of its column. In a column with `12/25/2026`, `03/04/2026` typed by hand is now March 4. Before, it became April 3.
 
 ## 1.0.0
 

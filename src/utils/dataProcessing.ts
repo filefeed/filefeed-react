@@ -464,18 +464,20 @@ export const transformValue = (
 /**
  * Converts what the user typed into a review cell. Dates are read in the
  * format the grid shows them in, so editing 03/04/2024 never swaps the parts.
+ * Any other notation is read in `dateOrder`, the order of the field's column.
  */
 export const coerceEditedValue = (
   value: unknown,
   field: FieldConfig,
-  globals?: ProcessingContext
+  globals?: ProcessingContext,
+  dateOrder?: DateOrder
 ): unknown => {
   if (field.type === "date" && typeof value === "string") {
     const format = getDateOutputFormat(field.format, globals?.dateOutputFormat);
     const shown = parseDateInFormat(value, format);
     if (shown) return formatDate(shown, format);
   }
-  return transformValue(value, field.type, undefined, field, globals);
+  return transformValue(value, field.type, undefined, field, globals, dateOrder);
 };
 
 /**
