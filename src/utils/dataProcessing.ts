@@ -323,21 +323,21 @@ const validateRule = (
   }
 
   const isMin = rule.type === "min";
-  const place = { label, limit: rule.value };
+  const places = { label, limit: String(rule.value) };
   let actual: number | undefined;
   let limit: number | undefined;
-  let fallback = () => say(isMin ? "ruleMin" : "ruleMax", place);
+  let fallback = () => say(isMin ? "ruleMin" : "ruleMax", places);
   if (field.type === "number") {
     actual = parseNumber(value) ?? undefined;
     limit = Number(rule.value);
   } else if (field.type === "date") {
     actual = readDate(value, dateFormat)?.getTime();
     limit = parseFlexibleDate(rule.value)?.getTime();
-    fallback = () => say(isMin ? "ruleMinDate" : "ruleMaxDate", { label, limit: String(rule.value) });
+    fallback = () => say(isMin ? "ruleMinDate" : "ruleMaxDate", places);
   } else if (isTextType(field.type)) {
     actual = String(value).length;
     limit = Number(rule.value);
-    fallback = () => say(isMin ? "ruleMinLength" : "ruleMaxLength", place);
+    fallback = () => say(isMin ? "ruleMinLength" : "ruleMaxLength", places);
   }
   if (actual === undefined || limit === undefined || Number.isNaN(limit)) return null;
   const ok = isMin ? actual >= limit : actual <= limit;

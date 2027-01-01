@@ -263,17 +263,13 @@ const catalogue = {
   ruleEnum: text<{ label: string; values: string }>("{label} must be one of: {values}"),
   ruleRegex: text<{ label: string }>("{label} is not in the expected format"),
   ruleRegexInvalid: text<{ pattern: string }>("Invalid regex pattern: {pattern}"),
-  /** `limit` is the `value` of the rule, as you wrote it. */
-  ruleMin: text<{ label: string; limit: string | number }>(({ label, limit }) => `${label} must be at least ${limit}`),
-  ruleMax: text<{ label: string; limit: string | number }>(({ label, limit }) => `${label} must be at most ${limit}`),
+  /** `limit` is the `value` of the rule as you wrote it, so as a string, here and in the five below. */
+  ruleMin: text<{ label: string; limit: string }>("{label} must be at least {limit}"),
+  ruleMax: text<{ label: string; limit: string }>("{label} must be at most {limit}"),
   ruleMinDate: text<{ label: string; limit: string }>("{label} must be on or after {limit}"),
   ruleMaxDate: text<{ label: string; limit: string }>("{label} must be on or before {limit}"),
-  ruleMinLength: text<{ label: string; limit: string | number }>(
-    ({ label, limit }) => `${label} must be at least ${limit} characters`
-  ),
-  ruleMaxLength: text<{ label: string; limit: string | number }>(
-    ({ label, limit }) => `${label} must be at most ${limit} characters`
-  ),
+  ruleMinLength: text<{ label: string; limit: string }>("{label} must be at least {limit} characters"),
+  ruleMaxLength: text<{ label: string; limit: string }>("{label} must be at most {limit} characters"),
   ruleCustom: text<{ label: string }>("{label} is not valid"),
   ruleCustomFailed: text<{ label: string }>("{label}: custom validator threw an error"),
   ruleUnique: text<{ label: string; value: string }>("{label} must be unique. Duplicate value '{value}' found"),

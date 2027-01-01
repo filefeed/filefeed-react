@@ -6,6 +6,7 @@ import { ValueMappingStep } from "./ValueMappingStep";
 import { TRANSFORM_LABELS, defaultTexts } from "../index";
 import type { FilefeedTexts } from "../index";
 import { createLanguage } from "../texts";
+import { validateFieldWithRegistry } from "../utils/dataProcessing";
 import { gridToImportedData } from "../utils/fileParsing";
 import type {
   CreateWorkbookConfig, DataRow, FieldConfig, FilefeedEvents, FilefeedWorkbookRef, ProcessingOptions, ValidationError,
@@ -126,6 +127,15 @@ describe("texts of the host app in the messages", () => {
       ["regex", "B passt nicht"],
     ]);
   });
+});
+
+it("writes the limit of a rule as it is in the config, whatever the locale", () => {
+  const language = createLanguage({ ruleMin: "{label} ≥ {limit}" }, "de-DE");
+  const messageFor = (value: number) => {
+    const field: FieldConfig = { key: "a", label: "A", type: "number", validations: [{ type: "min", value }] };
+    return validateFieldWithRegistry(-1, field, 0, {}, undefined, { language })[0].message;
+  };
+  expect([1990, 0.0001].map(messageFor)).toEqual(["A ≥ 1990", "A ≥ 0.0001"]);
 });
 
 describe("texts that change or are left out", () => {
