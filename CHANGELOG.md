@@ -13,6 +13,7 @@ This package follows [semantic versioning](https://semver.org).
 ### Fixed
 
 - A date typed into a review cell in another format than the grid shows is read in the order of its column. In a column with `12/25/2026`, `03/04/2026` typed by hand is now March 4. Before, it became April 3.
+- A good CSV file above 1 MB is no longer refused for "a stray or unclosed quote". It happened to some files with quotes around the last cell of a row and Windows line ends, depending on where the importer cut the file to read it in parts. In a file with a real stray quote, the row number in the message is now right in that case too.
 
 ## 1.0.0
 
