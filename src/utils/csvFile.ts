@@ -42,8 +42,8 @@ export function fileColumns({ fields, pipelineMappings }: SheetConfig): FileColu
 
 /** The text of a CSV file. */
 export function toCsv(rows: unknown[][]): string {
-  // Quotes around the other delimiters too, so that the reader cannot take one of them for the delimiter.
-  return Papa.unparse(rows, { quotes: (cell) => /[;\t|]/.test(String(cell)) });
+  // Quotes around every cell, so that the reader cannot take a semicolon in one for the delimiter.
+  return Papa.unparse(rows, { quotes: true });
 }
 
 export function downloadCsv(rows: unknown[][], fileName: string): void {

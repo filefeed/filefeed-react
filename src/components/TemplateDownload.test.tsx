@@ -101,7 +101,7 @@ describe("the template file", () => {
       reader.readAsArrayBuffer(blob);
     });
     expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
-    expect(new TextDecoder().decode(bytes)).toBe('"Last, maiden",Città,"The ""code"""');
+    expect(new TextDecoder().decode(bytes)).toBe('"Last, maiden","Città","The ""code"""');
   });
 
   it("is named after the slug of the sheet", async () => {

@@ -66,11 +66,16 @@ describe("fileColumns", () => {
 
 describe("toCsv", () => {
   it("writes commas, quotes and line breaks so that they are read back", () => {
-    expect(toCsv([["Last, first", 'The "code"', "Plain"]])).toBe('"Last, first","The ""code""",Plain');
+    expect(toCsv([["Last, first", 'The "code"', "Plain"]])).toBe('"Last, first","The ""code""","Plain"');
   });
 
   it.each(["Size; color", "Size | color", "Size\tcolor", "Size, color", "Size\ncolor"])("keeps %j as one column", async (label) => {
     const data = await parseCSV(new File([toCsv([[label], ["x"]])], "a.csv"));
     expect(data.headers).toEqual([label]);
+  });
+
+  it("keeps its columns when a label and the value below it have the same semicolons", async () => {
+    const data = await parseCSV(new File([toCsv([["Name", "Tags (a; b; c)"]]), '\r\nAnn,"x; y; z"'], "a.csv"));
+    expect(data.rows).toEqual([{ Name: "Ann", "Tags (a; b; c)": "x; y; z" }]);
   });
 });
