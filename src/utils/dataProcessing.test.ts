@@ -238,6 +238,72 @@ describe("generateAutoMapping", () => {
   });
 });
 
+describe("generateAutoMapping with alternativeNames", () => {
+  const birth = (alternativeNames?: string[]): FieldConfig[] => [
+    { key: "fullName", label: "Full name", type: "string" },
+    { key: "dateOfBirth", label: "Date of birth", type: "date", alternativeNames },
+    { key: "hireDate", label: "Hire date", type: "date" },
+  ];
+
+  it.each(["DOB", "dob", "D.O.B.", "Birth date", "birth_date", "BirthDate"])("finds the field by another name: %s", (header) => {
+    expect(generateAutoMapping([header], birth())[header]).toBeNull();
+    expect(generateAutoMapping([header], birth(["DOB", "Birth date"]))[header]).toBe("dateOfBirth");
+  });
+
+  it("still finds it by the label and the key", () => {
+    const fields = birth(["DOB"]);
+    expect(generateAutoMapping(["date of birth"], fields)).toEqual({ "date of birth": "dateOfBirth" });
+    expect(generateAutoMapping(["date_of_birth"], fields)).toEqual({ date_of_birth: "dateOfBirth" });
+  });
+
+  it("takes a near spelling above the threshold and not below it", () => {
+    // "birthday" is 2 edits away from "birthdate": 1 - 2 / 9 = 0.78.
+    const fields = birth(["Birth date"]);
+    expect(generateAutoMapping(["Birthday"], fields)).toEqual({ Birthday: "dateOfBirth" });
+    expect(generateAutoMapping(["Birthday"], fields, 0.77)).toEqual({ Birthday: "dateOfBirth" });
+    expect(generateAutoMapping(["Birthday"], fields, 0.78)).toEqual({ Birthday: null });
+    expect(generateAutoMapping(["Birthday"], birth())).toEqual({ Birthday: null });
+  });
+
+  it("never gives one field two columns", () => {
+    const fields = birth(["DOB", "Birth date"]);
+    expect(generateAutoMapping(["Birthday", "DOB", "Birth date", "Date of birth"], fields)).toEqual({
+      Birthday: null,
+      DOB: "dateOfBirth",
+      "Birth date": null,
+      "Date of birth": null,
+    });
+  });
+
+  it("matches names in any script, and names that are only a sign", () => {
+    const fields: FieldConfig[] = [
+      { key: "city", label: "City", type: "string", alternativeNames: ["Град", "都市"] },
+      { key: "number", label: "Number", type: "string", alternativeNames: [" # "] },
+      { key: "share", label: "Share", type: "number", alternativeNames: ["%", "", "  "] },
+    ];
+    expect(generateAutoMapping(["ГРАД", "#", "%", "$"], fields)).toEqual({ ГРАД: "city", "#": "number", "%": "share", $: null });
+    expect(generateAutoMapping(["都市"], fields)).toEqual({ 都市: "city" });
+  });
+
+  it("gives the same mapping as before without other names", () => {
+    const headers = ["full-name", "Name", "Date of Brith", "HIRE_DATE", "Hired", "Start date", "DOB", "#", ""];
+    // What the matcher gave before alternativeNames was added.
+    const expected = {
+      "full-name": "fullName",
+      Name: null,
+      "Date of Brith": "dateOfBirth",
+      HIRE_DATE: "hireDate",
+      Hired: null,
+      "Start date": null,
+      DOB: null,
+      "#": null,
+      "": null,
+    };
+    expect(generateAutoMapping(headers, birth())).toEqual(expected);
+    expect(generateAutoMapping(headers, birth([]))).toEqual(expected);
+  });
+});
+
 describe("mappingStateToFieldMappings / fieldMappingsToMappingState", () => {
   it("round-trips correctly", () => {
     const state = { col1: "field1", col2: "field2", col3: null };

@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { createWorkbookStore } from "./workbookStore";
-import type { CreateWorkbookConfig } from "../types";
+import type { CreateWorkbookConfig, FieldConfig } from "../types";
 
 const testConfig: CreateWorkbookConfig = {
   name: "Test Workbook",
@@ -190,5 +190,32 @@ describe("workbookStore", () => {
     store.getState().deleteRow(c);
     expect(codes()).toEqual(["", ""]);
     expect(a).toBeTruthy();
+  });
+});
+
+describe("warning about names that two fields share", () => {
+  const warnings = (...fields: FieldConfig[]): string[] => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    createWorkbookStore().getState().setConfig({ name: "P", sheets: [{ name: "P", slug: "p", fields }] });
+    const messages = warn.mock.calls.map((c) => String(c[0]));
+    warn.mockRestore();
+    return messages;
+  };
+  const field = (key: string, label: string, alternativeNames?: string[]): FieldConfig => ({ key, label, type: "string", alternativeNames });
+
+  it("warns once for each name, whatever it is: key, label or other name", () => {
+    expect(warnings(field("birth", "Born", ["DOB"]), field("hired", "Hired", ["d.o.b."]))).toEqual([
+      '[Filefeed] Fields "birth" and "hired" share the name "d.o.b.", so a column with that name can go to the wrong one.',
+    ]);
+    expect(warnings(field("email", "Email"), field("mail", "Mail", ["E-mail", "e_mail"]))).toHaveLength(1);
+    expect(warnings(field("a", "Full name"), field("full_name", "B"))).toHaveLength(1);
+  });
+
+  it("stays quiet when a field repeats its own name, and for different names", () => {
+    expect(warnings(field("email", "Email", ["E-mail", "EMAIL"]), field("city", "City", ["#", ""]), field("zip", "ZIP", ["%", " "]))).toEqual([]);
+  });
+
+  it("says nothing more about a key that is used twice", () => {
+    expect(warnings(field("a", "A"), field("a", "A"))).toEqual(['[Filefeed] Field key "a" is used more than once.']);
   });
 });

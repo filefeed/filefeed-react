@@ -223,6 +223,23 @@ describe("FilefeedWorkbook", () => {
       await waitFor(() => expect(data(onWorkbookComplete)[0].name).toBe("Ann"));
     });
 
+    it("sends the other names of the fields that have them, and nothing else new", async () => {
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(reply({ mappings: [] }));
+      const fields: FieldConfig[] = [{ ...FIELDS[0], alternativeNames: ["Full name"] }, { ...FIELDS[1], alternativeNames: [] }, FIELDS[2]];
+      setup({}, config({}, { sheets: [{ name: "People", slug: "people", fields }], aiColumnSuggestEndpoint: "/ai" }));
+      await toReview("full_name\nAnn\n");
+      expect(JSON.parse(String(fetchMock.mock.calls[0][1]!.body))).toEqual({
+        headers: ["full_name"],
+        fields: [
+          { key: "name", label: "Name", type: "string", required: true, alternativeNames: ["Full name"] },
+          { key: "email", label: "Email", type: "email" },
+          { key: "status", label: "Status", type: "enum", enum: ["Active", "Inactive"] },
+        ],
+        localMappings: { full_name: "name" },
+        samples: { full_name: ["Ann"] },
+      });
+    });
+
     it("carries on without it when the endpoint fails", async () => {
       vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
       vi.spyOn(console, "warn").mockImplementation(() => {});

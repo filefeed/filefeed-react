@@ -32,4 +32,20 @@ describe("isExactHeaderMatch", () => {
     expect(isExactHeaderMatch("Email", field)).toBe(false);
     expect(isExactHeaderMatch("", field)).toBe(false);
   });
+
+  it("counts the other names of the field", () => {
+    const birth = { key: "dateOfBirth", label: "Date of birth", type: "date" as const, alternativeNames: ["DOB", "Birth date", "#", "Датум рођења", " "] };
+    for (const header of ["DOB", "dob", "birth_date", "#", "ДАТУМ РОЂЕЊА", "Date of birth", "dateOfBirth"]) {
+      expect(isExactHeaderMatch(header, birth), header).toBe(true);
+    }
+    for (const header of ["Birthday", "DOBs", "", " ", "%", "Датум"]) {
+      expect(isExactHeaderMatch(header, birth), header).toBe(false);
+    }
+  });
+
+  it("is what the matcher calls exact, in any script", () => {
+    const size = { key: "size", label: "Größe", type: "string" as const };
+    expect(isExactHeaderMatch("GRÖßE", size)).toBe(true);
+    expect(isExactHeaderMatch("Gre", size)).toBe(false);
+  });
 });

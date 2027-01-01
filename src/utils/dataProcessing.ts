@@ -634,6 +634,18 @@ const calculateSimilarity = (str1: string, str2: string): number => {
 
 const normalizeName = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
+/** Every name a header is compared with: the label, the key and `alternativeNames`. */
+export const namesOf = (field: FieldConfig): string[] => {
+  const others = (field.alternativeNames ?? []).map((n) => n.trim()).filter(Boolean);
+  return [...new Set([labelOf(field), field.key, ...others])];
+};
+
+/**
+ * Names with the same identity are an exact match: First name, first_name and
+ * FirstName. A name with no letter or digit, such as "#", stands for itself.
+ */
+export const nameIdentity = (name: string): string => normalizeName(name) || name.trim().toLowerCase();
+
 interface HeaderCandidates {
   header: string;
   candidates: { key: string; confidence: number }[];
@@ -642,8 +654,7 @@ interface HeaderCandidates {
 
 function createHeaderMatcher(fields: FieldConfig[], threshold: number) {
   const targets = fields.map((f) => {
-    const names = [...new Set([labelOf(f), f.key])];
-    return { key: f.key, names: names.map((n) => ({ raw: n.toLowerCase(), norm: normalizeName(n) })) };
+    return { key: f.key, names: namesOf(f).map((n) => ({ raw: n.toLowerCase(), norm: normalizeName(n) })) };
   });
   return (header: string): HeaderCandidates => {
     const raw = header.trim().toLowerCase();

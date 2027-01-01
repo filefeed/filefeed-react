@@ -6,10 +6,11 @@ export namespace Filefeed {
   export type FieldType = FieldConfig["type"];
 
   /** Same as FieldConfig, but `label` may be left out and defaults to `key`. */
-  export type Field = Omit<FieldConfig, "label" | "enum" | "validations"> & {
+  export type Field = Omit<FieldConfig, "label" | "enum" | "validations" | "alternativeNames"> & {
     label?: string;
     validations?: readonly ValidationRule[];
     enum?: readonly string[];
+    alternativeNames?: readonly string[];
   };
 
   export type SheetConfig = {

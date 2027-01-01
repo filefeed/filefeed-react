@@ -63,6 +63,11 @@ export interface FieldConfig {
   validations?: ValidationRule[];
   /** Shown to the user next to the field in the mapping step. */
   description?: string;
+  /**
+   * Other names a column for this field can have, for example `["DOB", "Birth date"]`.
+   * The automatic matching compares a header with each of them as it does with `label`.
+   */
+  alternativeNames?: string[];
   /** Name of a transform applied unless the user picks another one. */
   defaultTransform?: string;
   /** Allowed values for `type: "enum"`. Matched without regard to case. */
