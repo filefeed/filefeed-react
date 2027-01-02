@@ -54,7 +54,7 @@ describe("parseCSV", () => {
   });
 
   it("looks at a quoted cell whose line breaks go past the rows that are counted", () => {
-    const text = `Name,"Tags (a; b)"\n${'Ann,"x; y"\n'.repeat(20)}Bob,"${"u; v\n".repeat(20)}"\n`;
+    const text = `Name,"Tags (a; b; c)"\n${'Ann,"x; y; z"\n'.repeat(20)}Bob,"${"u; v; w\n".repeat(20)}"\n`;
     expect(detectDelimiter(text)).toBe(",");
   });
 
