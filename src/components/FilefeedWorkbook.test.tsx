@@ -1,9 +1,9 @@
-import React, { createRef, StrictMode } from "react";
+import React, { createRef, StrictMode, useState } from "react";
 import { describe, it, expect, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import FilefeedWorkbook from "./FilefeedWorkbook";
-import type { CreateWorkbookConfig, FieldConfig, FilefeedEvents, FilefeedWorkbookRef, ProcessingOptions } from "../types";
+import type { CreateWorkbookConfig, FieldConfig, FieldMapping, FilefeedEvents, FilefeedWorkbookRef, ProcessingOptions } from "../types";
 
 const FIELDS: FieldConfig[] = [
   { key: "name", label: "Name", type: "string", required: true },
@@ -182,6 +182,61 @@ describe("FilefeedWorkbook", () => {
     await toReview("X1,X2\nann,a@x.com\n");
     fireEvent.click(await enabled("Submit 1 row"));
     await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "ANN", email: "a@x.com", status: null }]));
+  });
+
+  describe("a column that the user clears", () => {
+    const fields: FieldConfig[] = ["Name", "Email", "Phone"].map((label) => ({ key: label.toLowerCase(), label, type: "string" }));
+    const CSV = "Full Name,Email,Phone\nAnn,a@x.com,1\n";
+    const FULL_NAME = { source: "Full Name", target: "name" };
+    type Mapping = Record<string, string | null>;
+    /** A host app that saves each change of the user at once. `entries` is what it makes of the mapping. */
+    function Host({ entries, events }: { entries: (m: Mapping) => FieldMapping[]; events: FilefeedEvents }) {
+      const [saved, setSaved] = useState<FieldMapping[]>([FULL_NAME]);
+      const onMappingChanged = (m: Mapping) => {
+        events.onMappingChanged?.(m);
+        setSaved(entries(m));
+      };
+      const sheets = [{ name: "People", slug: "people", fields, pipelineMappings: { fieldMappings: saved } }];
+      return <FilefeedWorkbook config={{ name: "People", sheets }} events={{ ...events, onMappingChanged }} />;
+    }
+    const withField = (m: Mapping) => Object.entries(m).flatMap(([source, target]) => (target ? [{ source, target }] : []));
+    const withEvery = (m: Mapping) => Object.entries(m).map(([source, target]) => ({ source, target: target ?? "" }));
+
+    it.each([["only the columns with a field", withField], ["every column", withEvery]])(
+      "stays cleared when the host app saves each change, %s",
+      async (_, entries) => {
+        const onMappingChanged = vi.fn();
+        const onWorkbookComplete = vi.fn();
+        render(<Host entries={entries} events={{ onMappingChanged, onWorkbookComplete }} />);
+        drop(CSV);
+        await screen.findByText("Mapped 3 of 3 fields");
+        const u = user();
+        await u.click(screen.getByLabelText("Clear mapping for Phone"));
+        await screen.findByText("Mapped 2 of 3 fields");
+        fireEvent.click(await enabled(/continue/i));
+        fireEvent.click(await enabled("Submit 1 row"));
+        await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "Ann", email: "a@x.com", phone: null }]));
+        expect(onMappingChanged.mock.calls).toEqual([[{ "Full Name": "name", Email: "email", Phone: null }]]);
+      }
+    );
+
+    it("is in every later onMappingChanged, and so is one that the saved mapping keeps out", async () => {
+      const onMappingChanged = vi.fn();
+      const c = config();
+      c.sheets[0] = { ...c.sheets[0], fields, pipelineMappings: { fieldMappings: [FULL_NAME, { source: "Phone", target: "" }] } };
+      setup({ onMappingChanged }, c);
+      drop(CSV);
+      await screen.findByText("Mapped 2 of 3 fields");
+      const u = user();
+      await u.click(screen.getByLabelText("Clear mapping for Email"));
+      await screen.findByText("Mapped 1 of 3 fields");
+      await u.click(screen.getByLabelText("Clear mapping for Full Name"));
+      await screen.findByText("Mapped 0 of 3 fields");
+      expect(onMappingChanged.mock.calls).toEqual([
+        [{ "Full Name": "name", Email: null, Phone: null }],
+        [{ "Full Name": null, Email: null, Phone: null }],
+      ]);
+    });
   });
 
   it("resets through the ref", async () => {

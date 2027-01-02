@@ -175,6 +175,12 @@ function buildFieldMappings(
   });
 }
 
+/** The mapping with an entry for each of the headers: `null` for one that has no field. */
+const withEveryHeader = (headers: string[], mapping: MappingState): MappingState => ({
+  ...Object.fromEntries(headers.map((h) => [h, null])),
+  ...mapping,
+});
+
 /** What the saved mapping says about a file with these headers, and the headers and fields it says nothing about. */
 function readSavedMapping({ fields, pipelineMappings }: SheetConfig, headers: string[]) {
   const inFile = new Set(headers);
@@ -263,6 +269,7 @@ function refreshUniqueness(rows: DataRow[], fields: FieldConfig[], language: Lan
 
 export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
   let processingRunId = 0;
+  let matchRunId = 0;
 
   return createStore<WorkbookStore>()((set, get) => ({
     ...initialState,
@@ -306,18 +313,20 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
 
       // Error messages are never data, however near the header is to a field.
       const errors = errorsHeader(sheetConfig, state.language);
-      const hasErrors = data.headers.includes(errors);
-      const { saved, headers, fields } = readSavedMapping(
-        sheetConfig,
-        hasErrors ? data.headers.filter((h) => h !== errors) : data.headers
-      );
+      const { saved, headers: unnamed, fields } = readSavedMapping(sheetConfig, data.headers.filter((h) => h !== errors));
       // A saved mapping that matches nothing in this file is of no use.
       const fits = saved.length > 0;
+      // The config changed while the file is open. When the host app saves each change of the user at once,
+      // that is what the user just did, so a column with no field by now, maybe cleared by hand, stays as it is.
+      const isSameFile = data === state.importedData;
+      const headers = fits && isSameFile ? unnamed.filter((h) => state.mappingState[h] !== null) : unnamed;
       const isComplete = fits && (headers.length === 0 || fields.length === 0);
+      const savedState = fieldMappingsToMappingState(saved);
+      const runId = ++matchRunId;
 
       set({
         importedData: data,
-        mappingState: fieldMappingsToMappingState(saved),
+        mappingState: isComplete ? withEveryHeader(data.headers, savedState) : savedState,
         pipelineMappings: fits ? { ...sheetConfig.pipelineMappings, fieldMappings: saved } : undefined,
         valueMappings: {},
         processedData: [],
@@ -328,13 +337,13 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
 
       const ownHeaders = new Map(fileColumns(sheetConfig).flatMap((c) => c.fields.map((f) => [f.key, c.header])));
       matchHeaders(headers, fields, sheetConfig.mappingConfidenceThreshold, ownHeaders).then((matched) => {
-        if (get().importedData !== data) return;
+        if (get().importedData !== data || runId !== matchRunId) return;
         const added = buildFieldMappings(matched, fields);
         const addedSources = new Set(added.map((m) => m.source));
         // Left out: a column that was saved for a field that is gone, and now has another one.
         const kept = saved.filter((m) => !addedSources.has(m.source));
         set({
-          mappingState: { ...matched, ...(hasErrors && { [errors]: null }), ...fieldMappingsToMappingState(kept) },
+          mappingState: withEveryHeader(data.headers, { ...matched, ...fieldMappingsToMappingState(kept) }),
           pipelineMappings: {
             ...(fits && sheetConfig.pipelineMappings),
             fieldMappings: [...kept, ...added],
@@ -544,7 +553,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
           ...(state.pipelineMappings || {}),
           fieldMappings: compacted,
         },
-        mappingState: fieldMappingsToMappingState(compacted),
+        mappingState: withEveryHeader(Object.keys(state.mappingState), fieldMappingsToMappingState(compacted)),
         isLoading: false,
         processingProgress: 0,
         processedData: [],

@@ -53,8 +53,9 @@ export interface SheetConfig {
   mappingConfidenceThreshold?: number;
   /**
    * Saved mapping to start from, used when its columns are in the file. The
-   * columns and fields that it does not name are matched automatically. To keep
-   * a column out of that, name it with an empty target: `{ source: "Fax", target: "" }`.
+   * columns that it does not name are matched automatically with the fields that
+   * it gives no column. To keep a column out of that, name it with an empty
+   * target: `{ source: "Fax", target: "" }`.
    */
   pipelineMappings?: PipelineMappings;
 }

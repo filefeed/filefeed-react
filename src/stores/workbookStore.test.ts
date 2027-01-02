@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createWorkbookStore } from "./workbookStore";
-import type { CreateWorkbookConfig, FieldConfig, FieldMapping, SheetConfig } from "../types";
+import type { CreateWorkbookConfig, FieldConfig, FieldMapping, PipelineMappings, SheetConfig } from "../types";
 
 const testConfig: CreateWorkbookConfig = {
   name: "Test Workbook",
@@ -258,7 +258,7 @@ describe("a saved mapping for some of the fields", () => {
   it("is used at once and as it is when it names every field", async () => {
     const mappings = saved(["A", "name"], ["B", "email"], ["B", "phone"]);
     const { atOnce, mapping, fieldMappings } = await importFile(["A", "B", "Name"], mappings);
-    expect(atOnce).toEqual({ isLoading: false, mapping: { A: "name", B: "phone" } });
+    expect(atOnce).toEqual({ isLoading: false, mapping: { A: "name", B: "phone", Name: null } });
     expect(mapping).toEqual(atOnce.mapping);
     expect(fieldMappings).toEqual(mappings);
   });
@@ -283,7 +283,7 @@ describe("a saved mapping for some of the fields", () => {
 
   it("does not use a second source of a field for another field", async () => {
     const { mapping } = await importFile(["Full Name", "Email"], saved(["Full Name", "name"], ["Email", "name"]));
-    expect(mapping).toEqual({ "Full Name": "name" });
+    expect(mapping).toEqual({ "Full Name": "name", Email: null });
   });
 
   it("frees the column of a field that is gone from the config", async () => {
@@ -304,6 +304,56 @@ describe("a saved mapping for some of the fields", () => {
     const { atOnce, fieldMappings } = await importFile(headers, saved(["First", "key0"]), fields);
     expect(atOnce.isLoading).toBe(true);
     expect(fieldMappings).toEqual(headers.map((source, i) => ({ source, target: `key${i}` })));
+  });
+
+  describe("when the config changes with the file open", () => {
+    const HEADERS = ["Full Name", "Email", "Phone", "Phone 1"];
+    const configWith = (fieldMappings: FieldMapping[], options?: PipelineMappings["options"], fields = PEOPLE): CreateWorkbookConfig => ({
+      name: "P",
+      sheets: [{ name: "P", slug: "p", fields, pipelineMappings: { fieldMappings, options } }],
+    });
+    const settled = (store: ReturnType<typeof createWorkbookStore>) =>
+      vi.waitFor(() => expect(store.getState().isLoading).toBe(false));
+    const data = { headers: HEADERS, rows: [] };
+
+    it("does not give a field to a column that the user cleared, or to one that had none", async () => {
+      const store = createWorkbookStore();
+      store.getState().setConfig(configWith(saved(["Full Name", "name"])));
+      store.getState().setImportedData(data);
+      await settled(store);
+      const cleared = { "Full Name": "name", Email: "email", Phone: null, "Phone 1": null };
+      store.getState().setMappingBatch(cleared);
+      store.getState().setConfig(configWith(saved(["Full Name", "name"], ["Email", "email"])));
+      store.getState().setImportedData(data);
+      await settled(store);
+      expect(store.getState().mappingState).toEqual(cleared);
+      // The same file, opened again.
+      store.getState().setImportedData({ ...data });
+      await settled(store);
+      expect(store.getState().mappingState).toEqual({ ...cleared, Phone: "phone" });
+    });
+
+    it("keeps the result of the last config when an earlier match ends late, and the options of the saved mapping", async () => {
+      const wide = Array.from({ length: 100 }, (_, i) => field(`key${i}`, `Column number ${i}`));
+      const headers = ["First", ...wide.slice(1).map((f) => f.label)];
+      const file = { headers, rows: [] };
+      const store = createWorkbookStore();
+      store.getState().setConfig(configWith(saved(["First", "key0"]), undefined, wide));
+      store.getState().setImportedData(file);
+      const two = wide.slice(0, 2);
+      const mappings = saved(["First", "key1"], ["Column number 7", "key0"]);
+      store.getState().setConfig(configWith(mappings, { delimiter: ";" }, two));
+      store.getState().setImportedData(file);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(store.getState().pipelineMappings).toEqual({ fieldMappings: mappings, options: { delimiter: ";" } });
+      store.getState().setConfig(configWith(mappings.slice(0, 1), { delimiter: ";" }, two));
+      store.getState().setImportedData({ headers: ["First", "Key 0"], rows: [] });
+      await settled(store);
+      expect(store.getState().pipelineMappings).toEqual({
+        fieldMappings: saved(["First", "key1"], ["Key 0", "key0"]),
+        options: { delimiter: ";" },
+      });
+    });
   });
 
   it("does not match the column with the error messages", async () => {
