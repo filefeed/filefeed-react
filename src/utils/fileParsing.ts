@@ -180,10 +180,10 @@ function brokenCellOwner(text: string, end: number, delimiter: string): string |
  * two split as many, the one with more of `columnNames` in its header wins, and
  * then the one with more columns: in `Name,Tags (a; b; c)` above `Ann,x; y; z`
  * only the names tell that the comma is right. The header is the first row that
- * any delimiter splits, the same row for each of them, so a title of one cell is
- * passed over and a row of data is never taken for it. It does not depend on the
- * header row that the user chooses, or the file could be split in another way
- * than the user saw when choosing.
+ * any delimiter splits, the same row for each of them, or a row of data could be
+ * taken for it. A title with no delimiter in it is passed over; under one that
+ * has a delimiter the names do not count. The header row that the user chooses
+ * plays no part, or the file could be split in another way than the user saw.
  *
  * A delimiter that breaks a quoted cell is passed over. But when the delimiter of that cell
  * splits less than half as many rows, it was no cell: in a file with tabs, the
