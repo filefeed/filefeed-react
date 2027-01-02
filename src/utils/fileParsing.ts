@@ -179,10 +179,11 @@ function brokenCellOwner(text: string, end: number, delimiter: string): string |
  * The delimiter that splits the most rows into the same number of columns. When
  * two split as many, the one with more of `columnNames` in its header wins, and
  * then the one with more columns: in `Name,Tags (a; b; c)` above `Ann,x; y; z`
- * only the names tell that the comma is right. The header is the first row with
- * that number of columns, so a title above it does not count. It does not depend
- * on the header row that the user chooses, or the file could be split in another
- * way than the user saw when choosing.
+ * only the names tell that the comma is right. The header is the first row that
+ * any delimiter splits, the same row for each of them, so a title of one cell is
+ * passed over and a row of data is never taken for it. It does not depend on the
+ * header row that the user chooses, or the file could be split in another way
+ * than the user saw when choosing.
  *
  * A delimiter that breaks a quoted cell is passed over. But when the delimiter of that cell
  * splits less than half as many rows, it was no cell: in a file with tabs, the
@@ -192,8 +193,15 @@ function brokenCellOwner(text: string, end: number, delimiter: string): string |
  */
 export function detectDelimiter(text: string, columnNames: readonly string[] = []): string {
   const known = new Set(columnNames.map(nameIdentity).filter(Boolean));
-  const found = DELIMITERS.map((delimiter) => {
-    const { data, meta } = Papa.parse<string[]>(text, { delimiter, preview: 25, skipEmptyLines: "greedy" });
+  const splits = DELIMITERS.map((delimiter) => ({
+    delimiter,
+    ...Papa.parse<string[]>(text, { delimiter, preview: 25, skipEmptyLines: "greedy" }),
+  }));
+  const headerIndex = Math.min(...splits.flatMap(({ data }) => {
+    const index = data.findIndex((row) => row.length > 1);
+    return index < 0 ? [] : [index];
+  }));
+  const found = splits.map(({ delimiter, data, meta }) => {
     const counts = new Map<number, number>();
     for (const row of data) if (row.length > 1) counts.set(row.length, (counts.get(row.length) ?? 0) + 1);
     let best = { share: 0, width: 1 };
@@ -201,8 +209,7 @@ export function detectDelimiter(text: string, columnNames: readonly string[] = [
       const share = count / data.length;
       if (share > best.share || (share === best.share && width > best.width)) best = { share, width };
     }
-    const header = data.find((row) => row.length === best.width) ?? [];
-    const names = header.filter((cell) => known.has(nameIdentity(cell))).length;
+    const names = (data[headerIndex] ?? []).filter((cell) => known.has(nameIdentity(cell))).length;
     return { delimiter, ...best, names, end: meta.cursor };
   }).sort((a, b) => b.share - a.share || b.names - a.names || b.width - a.width);
 

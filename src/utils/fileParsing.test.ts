@@ -108,7 +108,9 @@ describe("parseCSV", () => {
       [";", "as many names on both sides", "Name,City;Email;Phone\nAnn,Oslo;x;1\n", ["Name", "Email"]],
       [";", "decimal commas and as many columns", "Item;Price, EUR\nPipe;1,50\n", ["Item", "Price, EUR"]],
       [";", "a name in a row that is not the header", "Nr;Naam;Keuze, alle\n1;Ann;post, phone\n", ["Email", "Phone"]],
-      [";", "an empty cell in the header", "Nr;;x, \n1;2;a, b\n", ["", " "]],
+      [";", "a delimiter at the end of each row but the header", "Name;Contact by\nAnn;email, phone;\nBob;post, mail;\n", ["Name", "Contact by", "Phone"]],
+      [";", "the same and a header that fits nothing", "Id;Choice\n1;email, phone;\n2;post, phone;\n", ["Phone"]],
+      [";", "an empty cell in the header", "Nr;X;Keuze, \n1;2;a, b\n", ["", " "]],
     ])("takes %j with %s", (d, _, text, names) => {
       expect(detectDelimiter(text, names)).toBe(d);
     });

@@ -34,6 +34,21 @@ describe("text with semicolons and no quotes in a comma file", () => {
     expect(imported.mock.calls[0][0].headers).toEqual(HEADERS);
   });
 
+  it("is read with the fields that the host has loaded since", async () => {
+    const onDataImported = vi.fn<(data: ImportedData) => void>();
+    const importer = (label: string) => (
+      <FilefeedWorkbook
+        config={{ name: "People", sheets: [{ name: "People", slug: "people", fields: [{ key: "f", label, type: "string" }] }] }}
+        events={{ onDataImported }}
+      />
+    );
+    const { rerender } = render(importer("Loading"));
+    rerender(importer("Name"));
+    fireEvent.drop(screen.getByLabelText("File drop zone"), { dataTransfer: { files: [new File([TAGS], "people.csv")] } });
+    await waitFor(() => expect(onDataImported).toHaveBeenCalledTimes(1));
+    expect(onDataImported.mock.calls[0][0].headers).toEqual(HEADERS);
+  });
+
   it("is split the same way when the user chooses another header row", async () => {
     const imported = drop({ fields: [{ key: "name", label: "Name", type: "string" }] }, `${TAGS}Bob,u; v; w\n`);
     fireEvent.click(await screen.findByRole("button", { name: /^Change the/ }));
