@@ -1,5 +1,5 @@
 import Papa from "papaparse";
-import type { FieldConfig, SheetConfig } from "../types";
+import type { FieldConfig, FieldType, SheetConfig } from "../types";
 import { EXCEL } from "../constants";
 
 export interface FileColumn {
@@ -55,12 +55,21 @@ export function toCsv(rows: TextRow[]): string {
 
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
+/**
+ * In a number or date column Excel has to read what the user types, by the settings of the computer:
+ * the importer then gets the number or the date itself, and not a text such as `1.234` that has two meanings.
+ */
+const TEXT_TYPES: ReadonlySet<FieldType> = new Set<FieldType>(["string", "email", "phone", "enum"]);
+
+const textHeadersOf = (sheet: SheetConfig): Set<string> =>
+  new Set(fileColumns(sheet).filter((c) => c.fields.every((f) => TEXT_TYPES.has(f.type))).map((c) => c.header));
+
 /** The Excel file, or undefined when the table has to be a CSV. */
-async function excelFile(rows: TextRow[], sheetName: string): Promise<Blob | undefined> {
+async function excelFile(rows: TextRow[], sheet: SheetConfig): Promise<Blob | undefined> {
   if (rows.reduce((count, row) => count + row.length, 0) > EXCEL.MAX_CELLS_TO_WRITE) return undefined;
   try {
     const { textXlsx } = await import("./writeExcel");
-    const bytes = textXlsx(rows, sheetName);
+    const bytes = textXlsx(rows, sheet.name || sheet.slug, textHeadersOf(sheet));
     // The importer would not take a larger one back.
     return bytes.byteLength > EXCEL.MAX_FILE_MB * 1024 * 1024 ? undefined : new Blob([bytes], { type: XLSX_TYPE });
   } catch {
@@ -75,9 +84,9 @@ async function excelFile(rows: TextRow[], sheetName: string): Promise<Blob | und
  * so where that is a semicolon a file with commas ends up in column A. The
  * importer goes by the extension, so it always fits what is in the file.
  */
-export async function downloadTable(rows: TextRow[], { name, slug }: SheetConfig, fileName: string): Promise<void> {
+export async function downloadTable(rows: TextRow[], sheet: SheetConfig, fileName: string): Promise<void> {
   const base = fileName.replace(/\.(xlsx|csv)$/i, "");
-  const excel = await excelFile(rows, name || slug);
+  const excel = await excelFile(rows, sheet);
   if (excel) return saveFile(excel, `${base}.xlsx`);
   // Excel reads accents right only after a byte order mark.
   saveFile(new Blob(["\uFEFF", toCsv(rows)], { type: "text/csv;charset=utf-8" }), `${base}.csv`);

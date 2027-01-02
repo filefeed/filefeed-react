@@ -129,6 +129,15 @@ describe("the template file", () => {
     expect(rest["!ref"]).toBe("A1:C1");
   });
 
+  it("has the format Text for every row of a column with text, and not for one with numbers", async () => {
+    render(workbook(undefined, undefined, undefined, [...FIELDS, { key: "sum", label: "Sum", type: "number" }]));
+    const book = XLSX.read(await bytesOf((await download()).blob), { type: "array", bookFiles: true });
+    const { files } = book as unknown as { files: Record<string, { content: Uint8Array }> };
+    const xml = new TextDecoder().decode(Uint8Array.from(files["xl/worksheets/sheet1.xml"].content));
+    const columns = new DOMParser().parseFromString(xml, "text/xml").querySelectorAll("cols > col");
+    expect([...columns].map((c) => c.getAttribute("style"))).toEqual(["1", "1", "1", null]);
+  });
+
   it("is named after the slug of the sheet", async () => {
     render(sheet());
     await screen.findByText("Drop your file here");

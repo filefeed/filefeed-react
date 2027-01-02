@@ -142,6 +142,15 @@ describe("the button", () => {
     expect(button("Submit 4 rows")).toBeTruthy();
   });
 
+  it("has the format Text in the columns with text, also where the user has to fill in a value", async () => {
+    await toReview(FILE);
+    const sheet = XLSX.read(await bytesOf(await download()), { type: "array", cellNF: true, sheetStubs: true }).Sheets.People;
+    const formats = ["A3", "B3", "A4", "B4"].map((cell) => sheet[cell].z);
+    expect(formats).toEqual(["@", "@", "@", "@"]);
+    expect(["C2", "C3", "D2", "D3", "E2"].map((cell) => sheet[cell].z)).toEqual(Array(5).fill("General"));
+    expect([sheet.C4, sheet.D4]).toEqual([undefined, undefined]);
+  });
+
   it("gives a CSV when there are too many cells for an Excel file", async () => {
     onlyCsv();
     await toReview(FILE);

@@ -45,6 +45,41 @@ describe("textXlsx", () => {
     expect(new TextDecoder().decode(Uint8Array.from(files["xl/sharedStrings.xml"].content))).toContain(">one\ntwo\nthree</t>");
   });
 
+  describe("with text columns", () => {
+    const rows = [[], ["ID", "Sum", "Zip"], ["00042", "1020.5", null], [null, null, "&amp;"], ["", "x", "_x0041_"]];
+    const file = () => textXlsx(rows, "People", new Set(["ID", "Zip", "Not in the file"]));
+
+    it("gives every cell of them the format Text, also a blank one, and no other cell", () => {
+      const sheet = read(file(), { type: "array", cellNF: true, sheetStubs: true }).Sheets.People;
+      const formats = (column: string) => [2, 3, 4, 5].map((row) => sheet[`${column}${row}`]?.z);
+      expect([formats("A"), formats("C")]).toEqual([["@", "@", "@", "@"], ["@", "@", "@", "@"]]);
+      expect(formats("B")).toEqual(["General", "General", undefined, "General"]);
+      expect([sheet.A4, sheet.C3].map((c) => [c.t, c.v])).toEqual([["z", undefined], ["z", undefined]]);
+    });
+
+    it("gives the columns the format too, for the rows that the user adds below", () => {
+      const book = read(file(), { type: "array", bookFiles: true, cellStyles: true });
+      const { files } = book as unknown as { files: Record<string, { content: Uint8Array }> };
+      const xml = (path: string) => new DOMParser().parseFromString(new TextDecoder().decode(Uint8Array.from(files[path].content)), "text/xml");
+      const all = (path: string, selector: string, name: string) => [...xml(path).querySelectorAll(selector)].map((e) => e.getAttribute(name));
+      const columns = all("xl/worksheets/sheet1.xml", "cols > col", "style");
+      // 49 is the number that Excel has for the format Text, and a column with no style is General.
+      const formats = all("xl/styles.xml", "cellXfs > xf", "numFmtId");
+      expect(columns.map((style) => formats[Number(style)])).toEqual(["49", "0", "49"]);
+      expect(book.Sheets.People["!cols"]!.map((c) => c.wch)).toEqual([12, 12, 12]);
+    });
+
+    it("keeps every value, and has no row more", async () => {
+      const { headers, rows: back } = await parseExcel(new File([file()], "a.xlsx"));
+      expect(headers).toEqual(["ID", "Sum", "Zip"]);
+      expect(back).toEqual([
+        { ID: "00042", Sum: "1020.5", Zip: "" },
+        { ID: "", Sum: "", Zip: "&amp;" },
+        { ID: "", Sum: "x", Zip: "_x0041_" },
+      ]);
+    });
+  });
+
   it("does not write a cell with more text than Excel takes", () => {
     expect(() => textXlsx([["a".repeat(32_767)]], "People")).not.toThrow();
     expect(() => textXlsx([["a".repeat(32_768)]], "People")).toThrow();
