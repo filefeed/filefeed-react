@@ -366,11 +366,32 @@ describe("a saved mapping for some of the fields", () => {
       expect(await change([configWith([], undefined, fields), late], file)).toEqual(expected);
     });
 
-    it("starts again from the saved mapping when the host app did not save what the user changed", async () => {
+    it("uses the saved mapping as it is after the user changed something", async () => {
       const config = configWith(saved(["Full Name", "name"]));
       const edit = { "Full Name": "name", Email: null, Phone: "email", "Phone 1": null };
-      const expected = { "Full Name": "name", Email: "email", Phone: "phone", "Phone 1": null };
+      const expected = { "Full Name": "name", Email: null, Phone: null, "Phone 1": null };
       expect(await change([config, { ...config, name: "Q" }], data, edit)).toEqual(expected);
+      expect(await change([configWith(saved(["Full Name", "name"]), undefined, PEOPLE.slice(0, 2)), config], data, edit)).toEqual(expected);
+    });
+
+    it.each<[string, (store: ReturnType<typeof createWorkbookStore>) => void]>([
+      ["setMapping", (s) => s.getState().setMapping({ "Full Name": "name", Phone: "phone" })],
+      ["setMappingBatch", (s) => s.getState().setMappingBatch({ "Full Name": "name", Phone: "phone" })],
+      ["updateMapping", (s) => s.getState().updateMapping("Email", null)],
+      ["setFieldMappings", (s) => s.getState().setFieldMappings(saved(["Full Name", "name"], ["Phone", "phone"]))],
+    ])("counts %s as a change of the user, for the open file only", async (_, edit) => {
+      const store = createWorkbookStore();
+      store.getState().setConfig(configWith(saved(["Full Name", "name"])));
+      store.getState().setImportedData(data);
+      await settled(store);
+      edit(store);
+      store.getState().setConfig(configWith(saved(["Full Name", "name"], ["Phone", "phone"])));
+      store.getState().setImportedData(data);
+      await settled(store);
+      expect(store.getState().mappingState).toEqual({ "Full Name": "name", Email: null, Phone: "phone", "Phone 1": null });
+      store.getState().setImportedData({ ...data });
+      await settled(store);
+      expect(store.getState().mappingState).toMatchObject({ Email: "email" });
     });
 
     it("finishes the match when the config changes more than once while it runs", async () => {

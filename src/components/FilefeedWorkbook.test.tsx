@@ -189,12 +189,20 @@ describe("FilefeedWorkbook", () => {
     const CSV = "Full Name,Email,Phone\nAnn,a@x.com,1\n";
     const FULL_NAME = { source: "Full Name", target: "name" };
     type Mapping = Record<string, string | null>;
-    /** A host app that saves each change of the user at once. `entries` is what it makes of the mapping. */
-    function Host({ entries, events }: { entries: (m: Mapping) => FieldMapping[]; events: FilefeedEvents }) {
-      const [saved, setSaved] = useState<FieldMapping[]>([FULL_NAME]);
+    interface HostProps {
+      /** What the host app makes of the mapping. */
+      entries: (m: Mapping) => FieldMapping[];
+      events: FilefeedEvents;
+      start?: FieldMapping[];
+      /** Runs the saves. */
+      save?: (run: () => void) => void;
+    }
+    /** A host app that saves each change of the user. */
+    function Host({ entries, events, start = [FULL_NAME], save = (run) => run() }: HostProps) {
+      const [saved, setSaved] = useState(start);
       const onMappingChanged = (m: Mapping) => {
         events.onMappingChanged?.(m);
-        setSaved(entries(m));
+        save(() => setSaved(entries(m)));
       };
       const sheets = [{ name: "People", slug: "people", fields, pipelineMappings: { fieldMappings: saved } }];
       return <FilefeedWorkbook config={{ name: "People", sheets }} events={{ ...events, onMappingChanged }} />;
@@ -219,6 +227,26 @@ describe("FilefeedWorkbook", () => {
         expect(onMappingChanged.mock.calls).toEqual([[{ "Full Name": "name", Email: "email", Phone: null }]]);
       }
     );
+
+    const email = { source: "Email", target: "email" };
+    const phone = { source: "Phone", target: "phone" };
+    it.each<[string, FieldMapping[], string[], Record<string, string | null>]>([
+      ["next to a saved field that is gone", [FULL_NAME, email, phone, { source: "Fax", target: "gone" }], ["Phone"], { email: "a@x.com", phone: null }],
+      ["when it fills two fields", [FULL_NAME, email, { source: "Email", target: "phone" }], ["Email"], { email: null, phone: null }],
+      ["with a second one before the host app saved the first", [FULL_NAME, email, phone], ["Phone", "Email"], { email: null, phone: null }],
+    ])("stays cleared %s", async (_, start, columns, expected) => {
+      const onWorkbookComplete = vi.fn();
+      const saves: (() => void)[] = [];
+      render(<Host entries={withField} events={{ onWorkbookComplete }} start={start} save={(run) => saves.push(run)} />);
+      drop("Full Name,Email,Phone,Fax\nAnn,a@x.com,1,2\n");
+      const u = user();
+      for (const column of columns) await u.click(await screen.findByLabelText(`Clear mapping for ${column}`));
+      expect(saves).toHaveLength(columns.length);
+      for (const run of saves) act(run);
+      fireEvent.click(await enabled(/continue/i));
+      fireEvent.click(await enabled("Submit 1 row"));
+      await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "Ann", ...expected }]));
+    });
 
     it("is in every later onMappingChanged, and so is one that the saved mapping keeps out", async () => {
       const onMappingChanged = vi.fn();
