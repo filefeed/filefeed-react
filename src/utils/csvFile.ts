@@ -1,5 +1,6 @@
 import Papa from "papaparse";
 import type { FieldConfig, SheetConfig } from "../types";
+import { EXCEL } from "../constants";
 
 export interface FileColumn {
   header: string;
@@ -43,39 +44,48 @@ export function fileColumns({ fields, pipelineMappings }: SheetConfig): FileColu
   return [...columns.values()];
 }
 
+/** The cells of one line of a file. Nothing in it: an empty line. */
+export type TextRow = (string | null)[];
+
 /** The text of a CSV file. */
-export function toCsv(rows: unknown[][]): string {
+export function toCsv(rows: TextRow[]): string {
   // Quotes around every cell, so that the reader cannot take a semicolon in one for the delimiter.
   return Papa.unparse(rows, { quotes: true });
 }
 
-export function downloadCsv(rows: unknown[][], fileName: string): void {
-  // Excel reads accents right only after a byte order mark.
-  saveFile(new Blob(["\uFEFF", toCsv(rows)], { type: "text/csv;charset=utf-8" }), fileName);
-}
-
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-/**
- * Gives the user an empty file with the columns of the sheet. An Excel file and
- * not a CSV: Excel splits a CSV by the list separator of the computer, so where
- * that is a semicolon every header of a file with commas ends up in cell A1.
- * The importer goes by the extension, so it always fits what is in the file.
- */
-export async function downloadTemplate(sheet: SheetConfig, fileName: string): Promise<void> {
-  const headers = fileColumns(sheet).map((c) => c.header);
-  const name = fileName.replace(/\.(xlsx|csv)$/i, "");
-  let bytes: ArrayBuffer;
+/** The Excel file, or undefined when the table has to be a CSV. */
+async function excelFile(rows: TextRow[], sheetName: string): Promise<Blob | undefined> {
+  if (rows.reduce((count, row) => count + row.length, 0) > EXCEL.MAX_CELLS_TO_WRITE) return undefined;
   try {
-    const { headerRowXlsx } = await import("./writeExcel");
-    bytes = headerRowXlsx(headers, sheet.name || sheet.slug);
+    const { textXlsx } = await import("./writeExcel");
+    const bytes = textXlsx(rows, sheetName);
+    // The importer would not take a larger one back.
+    return bytes.byteLength > EXCEL.MAX_FILE_MB * 1024 * 1024 ? undefined : new Blob([bytes], { type: XLSX_TYPE });
   } catch {
-    // The writer is loaded on the click. When that fails, a CSV is better than a click that does nothing.
-    downloadCsv([headers], `${name}.csv`);
-    return;
+    // The writer did not load, or a cell has more text than Excel takes. A CSV is better than a click that does nothing.
+    return undefined;
   }
-  saveFile(new Blob([bytes], { type: XLSX_TYPE }), `${name}.xlsx`);
 }
+
+/**
+ * Gives the user the rows as a file that the importer can read back. An Excel
+ * file and not a CSV: Excel splits a CSV by the list separator of the computer,
+ * so where that is a semicolon a file with commas ends up in column A. The
+ * importer goes by the extension, so it always fits what is in the file.
+ */
+export async function downloadTable(rows: TextRow[], { name, slug }: SheetConfig, fileName: string): Promise<void> {
+  const base = fileName.replace(/\.(xlsx|csv)$/i, "");
+  const excel = await excelFile(rows, name || slug);
+  if (excel) return saveFile(excel, `${base}.xlsx`);
+  // Excel reads accents right only after a byte order mark.
+  saveFile(new Blob(["\uFEFF", toCsv(rows)], { type: "text/csv;charset=utf-8" }), `${base}.csv`);
+}
+
+/** Gives the user an empty file with the columns of the sheet. */
+export const downloadTemplate = (sheet: SheetConfig, fileName: string): Promise<void> =>
+  downloadTable([fileColumns(sheet).map((c) => c.header)], sheet, fileName);
 
 function saveFile(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);

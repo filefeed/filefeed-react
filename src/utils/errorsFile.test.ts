@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { errorRowsTable, errorsHeader } from "./errorsFile";
 import { toCsv } from "./csvFile";
-import { parseCSV } from "./fileParsing";
+import type { TextRow } from "./csvFile";
+import { parseCSV, parseExcel } from "./fileParsing";
+import { textXlsx } from "./writeExcel";
 import { createWorkbookStore } from "../stores/workbookStore";
 import type { DataRow, FieldConfig, ProcessingOptions, SheetConfig } from "../types";
 
@@ -20,12 +22,13 @@ const bad = (data: Record<string, unknown>, ...messages: string[]): DataRow => (
   isValid: false,
 });
 
+type Kind = "xlsx" | "csv";
 /** Reads the lines the way the importer reads a file the user drops. */
-async function readBack(lines: unknown[][], config: SheetConfig, processing: ProcessingOptions = {}) {
-  const data = await parseCSV(new File([toCsv(lines)], "errors.csv"), undefined, {
-    ...processing,
-    errorsHeader: errorsHeader(config),
-  });
+async function readBack(kind: Kind, lines: TextRow[], config: SheetConfig, processing: ProcessingOptions = {}) {
+  const options = { ...processing, errorsHeader: errorsHeader(config) };
+  const data = kind === "xlsx"
+    ? await parseExcel(new File([textXlsx(lines, config.name)], "errors.xlsx"), undefined, options)
+    : await parseCSV(new File([toCsv(lines)], "errors.csv"), undefined, options);
   const store = createWorkbookStore();
   store.getState().setConfig({ name: "People", sheets: [config], processing });
   store.getState().setImportedData(data);
@@ -104,7 +107,7 @@ describe("errorRowsTable", () => {
   });
 });
 
-describe("a file with the errors column left in", () => {
+describe.each<Kind>(["xlsx", "csv"])("a file (%s) with the errors column left in", (kind) => {
   const data = { name: "Ann", notes: "late" };
   const lines = (config: SheetConfig, shown = config.fields) => errorRowsTable([bad(data)], config, shown);
 
@@ -112,7 +115,31 @@ describe("a file with the errors column left in", () => {
     const config = sheet([field("name", "Name, full"), field("notes", "Notes")]);
     const rows = [{ name: 'Last, "first"', notes: "one\r\ntwo\nthree; four" }, { name: '";"', notes: '"' }];
     const table = errorRowsTable(rows.map((r) => bad(r, 'Not "ok", no')), config, config.fields);
-    expect((await readBack(table, config)).rows).toEqual(rows);
+    // A line break in an Excel cell is always a LF.
+    const back = kind === "csv" ? rows : [{ ...rows[0], notes: "one\ntwo\nthree; four" }, rows[1]];
+    expect((await readBack(kind, table, config)).rows).toEqual(back);
+  });
+
+  it("keeps every value that a spreadsheet would change", async () => {
+    const config = sheet([field("id", "ID"), field("born", "Born", { type: "date" }), field("sum", "Sum", { type: "number" }), field("code", "Code")]);
+    const rows = [
+      { id: "00042", born: "2026-04-03", sum: 1020.5, code: "=1+1" },
+      { id: "1e5", born: "soon", sum: "1.2.3", code: "1-2" },
+      { id: null, born: null, sum: null, code: "_x0041_" },
+      { id: "12345678901234567890", born: "1899-12-31", sum: -0.000001, code: "TRUE" },
+    ];
+    const table = errorRowsTable(rows.map((r) => bad(r)), config, config.fields);
+    expect(await readBack(kind, table, config)).toEqual({
+      mapping: { ID: "id", Born: "born", Sum: "sum", Code: "code", Errors: null },
+      rows,
+    });
+  });
+
+  it.each([[[1, 2]], [[1, 3]], [[2, 4, 9]]])("has every row again when the importer ignores the rows %j", async (skipRows) => {
+    const config = sheet([field("name", "Name")]);
+    const rows = [{ name: "Ann" }, { name: "Bob" }, { name: "Cid" }];
+    const table = errorRowsTable(rows.map((r) => bad(r)), config, config.fields, { skipRows });
+    expect((await readBack(kind, table, config, { skipRows })).rows).toEqual(rows);
   });
 
   it.each([
@@ -122,7 +149,7 @@ describe("a file with the errors column left in", () => {
     const config = sheet([field("name", "Name"), own]);
     const table = errorRowsTable([bad({ name: "Ann", [own.key]: "late" })], config, config.fields);
     expect(table[0]).toEqual(["Name", header, "Errors 2"]);
-    expect(await readBack(table, config)).toEqual({
+    expect(await readBack(kind, table, config)).toEqual({
       mapping: { Name: "name", [header]: own.key, "Errors 2": null },
       rows: [{ name: "Ann", [own.key]: "late" }],
     });
@@ -135,7 +162,7 @@ describe("a file with the errors column left in", () => {
     const config = sheet([field("name", "Name"), field("notes", label)]);
     const table = lines(config, [config.fields[0]]);
     expect(table[0]).toEqual(["Name", header]);
-    expect(await readBack(table, config)).toEqual({
+    expect(await readBack(kind, table, config)).toEqual({
       mapping: { Name: "name", [header]: null },
       rows: [{ name: "Ann", notes: null }],
     });
@@ -155,13 +182,13 @@ describe("a file with the errors column left in", () => {
     const table = errorRowsTable([bad(values)], config, fields.filter((f) => shown.includes(f.key)));
     expect(table[0]).toEqual([...headers, "Errors"]);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { rows } = await readBack(table, config);
+    const { rows } = await readBack(kind, table, config);
     warn.mockRestore();
     expect(rows).toEqual([{ ...Object.fromEntries(fields.map((f) => [f.key, null])), ...values }]);
   });
 
   it("still gives a column Errors of another file to a field that has this name", async () => {
     const config = sheet([field("name", "Name"), field("notes", "Errors")]);
-    expect((await readBack([["Name", "Errors"], ["Ann", "late"]], config)).mapping).toEqual({ Name: "name", Errors: "notes" });
+    expect((await readBack(kind, [["Name", "Errors"], ["Ann", "late"]], config)).mapping).toEqual({ Name: "name", Errors: "notes" });
   });
 });

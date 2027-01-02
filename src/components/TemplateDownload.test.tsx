@@ -19,12 +19,12 @@ const RESULT = { last: "Rossi", city: "Roma", code: "7" };
 
 const writer = vi.hoisted(() => ({ fails: false }));
 vi.mock("../utils/writeExcel", async (load) => {
-  const { headerRowXlsx } = await load<typeof import("../utils/writeExcel")>();
+  const { textXlsx } = await load<typeof import("../utils/writeExcel")>();
   return {
     // Fails in the line that loads the writer, as a chunk that is gone does.
-    get headerRowXlsx() {
+    get textXlsx() {
       if (writer.fails) throw new Error("The chunk did not load");
-      return headerRowXlsx;
+      return textXlsx;
     },
   };
 });
