@@ -256,7 +256,8 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     // can be corrected or removed. While the request is in flight the store
     // flag `aiMappingPending` blocks Continue; it clears on completion,
     // failure or the timeout. Any failure keeps the local mapping.
-    // A saved mapping that fits the file is not second-guessed.
+    // A saved mapping that fits the file is not second-guessed. The columns it
+    // does not name then have the automatic match only.
     const hasSavedMapping = Boolean(
       importedData &&
         currentSheetConfig?.pipelineMappings?.fieldMappings?.some((m) => importedData.headers.includes(m.source))

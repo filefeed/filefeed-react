@@ -42,6 +42,7 @@ describe("errorsHeader", () => {
     ["Errors 2", sheet([field("errors", "Notes")])],
     ["Errors 2", sheet([field("notes", "Notes", { alternativeNames: ["ERRORS"] })])],
     ["Errors 2", sheet([field("notes", "Notes")], [["errors:", "notes"]])],
+    ["Errors", sheet([field("notes", "Notes")], [["Errors", ""]])],
     ["Errors 3", sheet([field("errors", "Notes"), field("more", "Errors_2")])],
   ])("is %s", (header, config) => {
     expect(errorsHeader(config)).toBe(header);
@@ -138,6 +139,25 @@ describe("a file with the errors column left in", () => {
       mapping: { Name: "name", [header]: null },
       rows: [{ name: "Ann", notes: null }],
     });
+  });
+
+  const PEOPLE = [field("name", "Name"), field("email", "Email"), field("phone", "Phone")];
+  it.each<[string, FieldConfig[], [string, string][] | undefined, string[], string[]]>([
+    ["a saved mapping for some of the fields", PEOPLE, [["Full Name", "name"]], ["name", "email", "phone"], ["Full Name", "Email", "Phone"]],
+    ["a saved mapping that gives a label to another field", PEOPLE, [["Email", "name"]], ["name", "email"], ["Email", "email"]],
+    // The first source is the header, but its field is not in the grid, so only the second one could take the column.
+    ["a second source with the label of another field", PEOPLE, [["Full Name", "name"], ["Email", "name"]], ["email"], ["email"]],
+    ["a saved mapping that keeps a column out", PEOPLE, [["Full Name", "name"], ["Phone", ""], ["Errors", ""]], ["name", "phone"], ["Full Name", "phone"]],
+    ["a hidden field whose key is the label of another", [field("email", "Login"), field("mail2", "Email")], undefined, ["mail2"], ["Email"]],
+  ])("gives every column its field again with %s", async (_, fields, saved, shown, headers) => {
+    const config = sheet(fields, saved);
+    const values = Object.fromEntries(shown.map((key) => [key, `value of ${key}`]));
+    const table = errorRowsTable([bad(values)], config, fields.filter((f) => shown.includes(f.key)));
+    expect(table[0]).toEqual([...headers, "Errors"]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { rows } = await readBack(table, config);
+    warn.mockRestore();
+    expect(rows).toEqual([{ ...Object.fromEntries(fields.map((f) => [f.key, null])), ...values }]);
   });
 
   it("still gives a column Errors of another file to a field that has this name", async () => {

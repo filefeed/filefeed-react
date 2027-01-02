@@ -195,6 +195,27 @@ describe("a template that comes back with a row", () => {
     expect(result).toEqual({ headers: ["Nachname", "Ort", "Kennung"], row: RESULT });
   });
 
+  it.each<[string, [string, string][], string[]]>([
+    ["some of the fields", [["Nachname", "last"]], ["Nachname", "Città", 'The "code"']],
+    ["a source with the label of another field", [["Città", "code"]], ["Last, maiden", "city", "Città"]],
+    ["a second source with the label of another field", [["Nachname", "last"], ["Città", "last"]], ["Nachname", "city", 'The "code"']],
+    ["a column with no field", [["Nachname", "last"], ["Città", ""]], ["Nachname", "city", 'The "code"']],
+    ["a field that is gone", [["Nachname", "last"], ["Città", "gone"]], ["Nachname", "Città", 'The "code"']],
+  ])("is matched by a saved mapping with %s", async (_, pairs, headers) => {
+    expect(await roundTrip(saved(...pairs))).toEqual({ headers, row: RESULT });
+  });
+
+  it("is matched when the saved mapping leaves a field no name of its own, however strict the match is", async () => {
+    const fields: FieldConfig[] = [
+      { key: "id", label: "id", type: "string" },
+      { key: "name", label: "Name", type: "string" },
+    ];
+    expect(await roundTrip(saved(["id", "name"]), fields, ["7", "Ann"])).toEqual({
+      headers: ["id_2", "id"],
+      row: { id: "7", name: "Ann" },
+    });
+  });
+
   it("is matched when two fields have the same label", async () => {
     const fields: FieldConfig[] = [
       { key: "work", label: "Email", type: "string" },

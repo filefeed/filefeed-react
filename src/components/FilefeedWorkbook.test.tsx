@@ -1,9 +1,9 @@
-import React, { createRef, StrictMode } from "react";
+import React, { createRef, StrictMode, useState } from "react";
 import { describe, it, expect, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import FilefeedWorkbook from "./FilefeedWorkbook";
-import type { CreateWorkbookConfig, FieldConfig, FilefeedEvents, FilefeedWorkbookRef, ProcessingOptions } from "../types";
+import type { CreateWorkbookConfig, FieldConfig, FieldMapping, FilefeedEvents, FilefeedWorkbookRef, ProcessingOptions } from "../types";
 
 const FIELDS: FieldConfig[] = [
   { key: "name", label: "Name", type: "string", required: true },
@@ -182,6 +182,89 @@ describe("FilefeedWorkbook", () => {
     await toReview("X1,X2\nann,a@x.com\n");
     fireEvent.click(await enabled("Submit 1 row"));
     await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "ANN", email: "a@x.com", status: null }]));
+  });
+
+  describe("a column that the user clears", () => {
+    const fields: FieldConfig[] = ["Name", "Email", "Phone"].map((label) => ({ key: label.toLowerCase(), label, type: "string" }));
+    const CSV = "Full Name,Email,Phone\nAnn,a@x.com,1\n";
+    const FULL_NAME = { source: "Full Name", target: "name" };
+    type Mapping = Record<string, string | null>;
+    interface HostProps {
+      /** What the host app makes of the mapping. */
+      entries: (m: Mapping) => FieldMapping[];
+      events: FilefeedEvents;
+      start?: FieldMapping[];
+      /** Runs the saves. */
+      save?: (run: () => void) => void;
+    }
+    /** A host app that saves each change of the user. */
+    function Host({ entries, events, start = [FULL_NAME], save = (run) => run() }: HostProps) {
+      const [saved, setSaved] = useState(start);
+      const onMappingChanged = (m: Mapping) => {
+        events.onMappingChanged?.(m);
+        save(() => setSaved(entries(m)));
+      };
+      const sheets = [{ name: "People", slug: "people", fields, pipelineMappings: { fieldMappings: saved } }];
+      return <FilefeedWorkbook config={{ name: "People", sheets }} events={{ ...events, onMappingChanged }} />;
+    }
+    const withField = (m: Mapping) => Object.entries(m).flatMap(([source, target]) => (target ? [{ source, target }] : []));
+    const withEvery = (m: Mapping) => Object.entries(m).map(([source, target]) => ({ source, target: target ?? "" }));
+
+    it.each([["only the columns with a field", withField], ["every column", withEvery]])(
+      "stays cleared when the host app saves each change, %s",
+      async (_, entries) => {
+        const onMappingChanged = vi.fn();
+        const onWorkbookComplete = vi.fn();
+        render(<Host entries={entries} events={{ onMappingChanged, onWorkbookComplete }} />);
+        drop(CSV);
+        await screen.findByText("Mapped 3 of 3 fields");
+        const u = user();
+        await u.click(screen.getByLabelText("Clear mapping for Phone"));
+        await screen.findByText("Mapped 2 of 3 fields");
+        fireEvent.click(await enabled(/continue/i));
+        fireEvent.click(await enabled("Submit 1 row"));
+        await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "Ann", email: "a@x.com", phone: null }]));
+        expect(onMappingChanged.mock.calls).toEqual([[{ "Full Name": "name", Email: "email", Phone: null }]]);
+      }
+    );
+
+    const email = { source: "Email", target: "email" };
+    const phone = { source: "Phone", target: "phone" };
+    it.each<[string, FieldMapping[], string[], Record<string, string | null>]>([
+      ["next to a saved field that is gone", [FULL_NAME, email, phone, { source: "Fax", target: "gone" }], ["Phone"], { email: "a@x.com", phone: null }],
+      ["when it fills two fields", [FULL_NAME, email, { source: "Email", target: "phone" }], ["Email"], { email: null, phone: null }],
+      ["with a second one before the host app saved the first", [FULL_NAME, email, phone], ["Phone", "Email"], { email: null, phone: null }],
+    ])("stays cleared %s", async (_, start, columns, expected) => {
+      const onWorkbookComplete = vi.fn();
+      const saves: (() => void)[] = [];
+      render(<Host entries={withField} events={{ onWorkbookComplete }} start={start} save={(run) => saves.push(run)} />);
+      drop("Full Name,Email,Phone,Fax\nAnn,a@x.com,1,2\n");
+      const u = user();
+      for (const column of columns) await u.click(await screen.findByLabelText(`Clear mapping for ${column}`));
+      expect(saves).toHaveLength(columns.length);
+      for (const run of saves) act(run);
+      fireEvent.click(await enabled(/continue/i));
+      fireEvent.click(await enabled("Submit 1 row"));
+      await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "Ann", ...expected }]));
+    });
+
+    it("is in every later onMappingChanged, and so is one that the saved mapping keeps out", async () => {
+      const onMappingChanged = vi.fn();
+      const c = config();
+      c.sheets[0] = { ...c.sheets[0], fields, pipelineMappings: { fieldMappings: [FULL_NAME, { source: "Phone", target: "" }] } };
+      setup({ onMappingChanged }, c);
+      drop(CSV);
+      await screen.findByText("Mapped 2 of 3 fields");
+      const u = user();
+      await u.click(screen.getByLabelText("Clear mapping for Email"));
+      await screen.findByText("Mapped 1 of 3 fields");
+      await u.click(screen.getByLabelText("Clear mapping for Full Name"));
+      await screen.findByText("Mapped 0 of 3 fields");
+      expect(onMappingChanged.mock.calls).toEqual([
+        [{ "Full Name": "name", Email: null, Phone: null }],
+        [{ "Full Name": null, Email: null, Phone: null }],
+      ]);
+    });
   });
 
   it("resets through the ref", async () => {
