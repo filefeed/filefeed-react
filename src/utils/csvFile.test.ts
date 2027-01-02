@@ -5,6 +5,18 @@ import { EXCEL } from "../constants";
 import { parseCSV } from "./fileParsing";
 import type { FieldConfig, SheetConfig } from "../types";
 
+const writer = vi.hoisted(() => ({ loads: 0 }));
+vi.mock("./writeExcel", async (load) => {
+  const { textXlsx } = await load<typeof import("./writeExcel")>();
+  return {
+    // Counts in the line that loads the writer.
+    get textXlsx() {
+      writer.loads++;
+      return textXlsx;
+    },
+  };
+});
+
 const field = (key: string, label: string): FieldConfig => ({ key, label, type: "string" });
 /** `saved` is a list of [source, target]. */
 const sheet = (fields: FieldConfig[], saved?: [string, string][]): SheetConfig => ({
@@ -91,6 +103,7 @@ describe("downloadTable", () => {
   let saved: { name: string; blob: Blob }[] = [];
   beforeEach(() => {
     saved = [];
+    writer.loads = 0;
     let latest: Blob;
     // jsdom has neither of the two.
     URL.createObjectURL = (blob: Blob) => {
@@ -120,6 +133,32 @@ describe("downloadTable", () => {
     expect(await nameOf()).toBe("people-errors.xlsx");
     saved = [];
     expect(await nameOf([...TABLE, [], ["Bob", "No"]])).toBe("people-errors.csv");
+  });
+
+  it("counts the text of every cell for the limit of an Excel file", async () => {
+    // "Name", "Errors", "Ann", "No" and "No" are 17 bytes.
+    Object.assign(EXCEL, { MAX_TEXT_BYTES_TO_WRITE: 17 });
+    expect(await nameOf()).toBe("people-errors.xlsx");
+    saved = [];
+    expect(await nameOf([...TABLE, [null, "!"]])).toBe("people-errors.csv");
+  });
+
+  it.each([["a", 1], ["\x7f", 1], ["\x80", 2], ["ж", 2], ["\u07ff", 2], ["\u0800", 3], ["中", 3]])("counts %j as the bytes that it has in the file", async (text, bytes) => {
+    expect(new TextEncoder().encode(text)).toHaveLength(bytes);
+    Object.assign(EXCEL, { MAX_TEXT_BYTES_TO_WRITE: bytes });
+    expect(await nameOf([[text]])).toBe("people-errors.xlsx");
+    saved = [];
+    Object.assign(EXCEL, { MAX_TEXT_BYTES_TO_WRITE: bytes - 1 });
+    expect(await nameOf([[text]])).toBe("people-errors.csv");
+  });
+
+  it("does not load the writer for a million cells with 60 characters", async () => {
+    const row = Array<string>(20).fill("x".repeat(60));
+    expect(await nameOf(Array<string[]>(50_000).fill(row))).toBe("people-errors.csv");
+    expect(writer.loads).toBe(0);
+    saved = [];
+    await nameOf();
+    expect(writer.loads).toBe(1);
   });
 
   it("gives a CSV when the Excel file is too large to be read back", async () => {
