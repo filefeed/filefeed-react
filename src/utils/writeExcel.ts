@@ -3,7 +3,7 @@ import type { TextRow } from "./csvFile";
 
 /** A name that Excel takes for a sheet: 31 characters at most, some are not allowed, and "History" is its own. */
 function sheetNameFrom(name: string): string {
-  const allowed = [...name.replace(/[\p{Cc}\\/?*[\]:]/gu, " ")];
+  const allowed = [...name.replace(/[\p{Cc}\p{Cs}\\/?*[\]:]/gu, " ")];
   while (allowed.join("").length > 31) allowed.pop();
   const trimmed = allowed.join("").replace(/^[\s']+|[\s']+$/g, "");
   return !trimmed || /^history$/i.test(trimmed) ? "Sheet1" : trimmed;
@@ -12,8 +12,11 @@ function sheetNameFrom(name: string): string {
 /**
  * The text of a cell. A line break in Excel is a LF, and the reader gives a CR LF back as one too.
  * In an .xlsx file `_x0041_` stands for "A", so a value that has it as text needs its own mark before it.
+ * In a browser SheetJS joins half an emoji, which a text cut by its length can end in, with the
+ * character after it. At the end of a cell that is the tag that closes it, and the file is broken.
  */
-const cellText = (text: string): string => text.replace(/\r\n/g, "\n").replace(/_(?=x[\da-f]{4}_)/gi, "_x005F_");
+const cellText = (text: string): string =>
+  text.replace(/\r\n/g, "\n").replace(/_(?=x[\da-f]{4})/gi, "_x005F_").replace(/\p{Cs}/gu, "\uFFFD");
 
 /**
  * The bytes of an .xlsx file with one sheet. Every cell is text, so Excel does not make a number of

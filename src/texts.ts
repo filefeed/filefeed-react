@@ -201,7 +201,7 @@ const catalogue = {
   reviewNoRows: text("No rows left."),
   reviewNoValidRows: text("No valid rows yet."),
   reviewNoInvalidRows: text("No rows with errors."),
-  /** `slug` is the slug of the sheet. The name always gets the extension of the file: ".xlsx", or ".csv" for a very large one. */
+  /** `slug` is the slug of the sheet. The name always gets the extension of the file: ".xlsx", or ".csv" when it cannot be an Excel file. */
   errorsFileName: text<{ slug: string }>("{slug}-errors.xlsx"),
   /**
    * The header of the column with the messages in the file of rows with errors.
