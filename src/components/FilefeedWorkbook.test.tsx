@@ -463,6 +463,18 @@ describe("FilefeedWorkbook", () => {
         expect(onMappingChanged).toHaveBeenCalledTimes(1);
       });
 
+      it("asks about the next file after a change of the user in this one", async () => {
+        const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(reply({ mappings: [] }));
+        const ref = createRef<FilefeedWorkbookRef>();
+        render(<FilefeedWorkbook ref={ref} config={withSaved()} />);
+        drop(CSV);
+        await user().click(await screen.findByLabelText("Clear mapping for Phone 1"));
+        act(() => ref.current!.reset());
+        drop(CSV);
+        await screen.findByLabelText("Clear mapping for Phone 1");
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      });
+
       it("asks again when the saved mapping is gone and the user changed nothing", async () => {
         const { fetchMock, onWorkbookComplete, events, answer } = await startRequest();
         const { rerender } = setup(events, withSaved());
