@@ -394,6 +394,70 @@ describe("a saved mapping for some of the fields", () => {
       expect(store.getState().mappingState).toMatchObject({ Email: "email" });
     });
 
+    describe("and the user left no column with a field", () => {
+      const NOTHING = Object.fromEntries(HEADERS.map((h) => [h, null]));
+      const noSaved: CreateWorkbookConfig = { name: "P", sheets: [{ name: "P", slug: "p", fields: PEOPLE }] };
+      const empty = configWith([]);
+      const some = configWith(saved(["Full Name", "name"]));
+      const otherFile = configWith(saved(["Nombre", "name"]));
+
+      it.each<[string, CreateWorkbookConfig[]]>([
+        ["an empty one", [some, empty]],
+        ["an empty one, in a file that had none", [noSaved, empty]],
+        ["none", [some, noSaved]],
+        ["one for another file", [some, otherFile]],
+        ["an empty one after an older one", [some, configWith(saved(["Email", "email"])), empty]],
+      ])("leaves it so with %s as the saved mapping", async (_, configs) => {
+        expect(await change(configs, data, NOTHING)).toEqual(NOTHING);
+      });
+
+      it("uses a saved mapping that fits", async () => {
+        expect(await change([noSaved, some], data, NOTHING)).toEqual({ ...NOTHING, "Full Name": "name" });
+      });
+
+      it("matches again after another change, and in the next file", async () => {
+        const store = createWorkbookStore();
+        store.getState().setConfig(some);
+        store.getState().setImportedData(data);
+        await settled(store);
+        store.getState().setMappingBatch(NOTHING);
+        store.getState().setMappingBatch({ ...NOTHING, Phone: "phone" });
+        store.getState().setConfig(empty);
+        store.getState().setImportedData(data);
+        await settled(store);
+        expect(store.getState().mappingState).toMatchObject({ Email: "email" });
+        store.getState().setMappingBatch(NOTHING);
+        store.getState().setImportedData({ ...data });
+        await settled(store);
+        expect(store.getState().mappingState).toMatchObject({ Email: "email" });
+      });
+
+      it.each<[string, (store: ReturnType<typeof createWorkbookStore>) => void]>([
+        ["setMapping", (s) => s.getState().setMapping({})],
+        ["setMappingBatch", (s) => s.getState().setMappingBatch({})],
+        ["updateMapping", (s) => HEADERS.forEach((h) => s.getState().updateMapping(h, null))],
+        ["setFieldMappings", (s) => s.getState().setFieldMappings([])],
+      ])("counts %s as such a change", async (_, edit) => {
+        const store = createWorkbookStore();
+        store.getState().setConfig(some);
+        store.getState().setImportedData(data);
+        await settled(store);
+        edit(store);
+        store.getState().setConfig(empty);
+        store.getState().setImportedData(data);
+        await settled(store);
+        expect(store.getState().mappingState).toEqual(NOTHING);
+      });
+    });
+
+    it.each<[string, CreateWorkbookConfig]>([
+      ["an empty one", configWith([])],
+      ["one for another file", configWith(saved(["Nombre", "name"]))],
+    ])("matches again when the saved mapping is %s and the user left a column with a field", async (_, next) => {
+      const mapping = await change([configWith(saved(["Full Name", "name"])), next], data, { "Full Name": "name", Email: null });
+      expect(mapping).toMatchObject({ Email: "email", Phone: "phone" });
+    });
+
     it("finishes the match when the config changes more than once while it runs", async () => {
       const wide = Array.from({ length: 100 }, (_, i) => field(`key${i}`, `Column number ${i}`));
       const headers = ["First", ...wide.slice(1).map((f) => f.label)];

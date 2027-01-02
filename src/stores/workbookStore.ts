@@ -74,6 +74,8 @@ interface WorkbookInternals {
   dateOrders: Record<string, DateOrder>;
   /** The texts of the messages that are made here. */
   language: Language;
+  /** The last change of the mapping of the open file, by the user or the AI, left no column with a field. */
+  mappingCleared: boolean;
 }
 
 export type WorkbookStore = WorkbookState & WorkbookInternals & WorkbookActions;
@@ -97,6 +99,7 @@ const initialState: WorkbookState & WorkbookInternals = {
   valueMappings: {},
   dateOrders: {},
   language: ENGLISH,
+  mappingCleared: false,
 };
 
 function getCurrentSheetConfig(state: WorkbookState): SheetConfig | undefined {
@@ -321,14 +324,18 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       const savedState = fieldMappingsToMappingState(saved);
       // With the file open, the config can change because the host app saves what the user just did. After a change
       // by the user or the AI the saved mapping is used as it is, so that a cleared column does not get a field again.
-      if (data !== state.importedData) mappingChanged = false;
-      const isComplete = fits && (mappingChanged || headers.length === 0 || fields.length === 0);
+      // After the last column is cleared there is no saved mapping that fits, and the file stays without a match.
+      const isSameFile = data === state.importedData;
+      if (!isSameFile) mappingChanged = false;
+      const mappingCleared = isSameFile && state.mappingCleared;
+      const isComplete = fits ? mappingChanged || headers.length === 0 || fields.length === 0 : mappingCleared;
       const runId = ++matchRunId;
 
       set({
         importedData: data,
         mappingState: isComplete ? withEveryHeader(data.headers, savedState) : savedState,
         pipelineMappings: fits ? { ...sheetConfig.pipelineMappings, fieldMappings: saved } : undefined,
+        mappingCleared,
         valueMappings: {},
         processedData: [],
         validationErrors: [],
@@ -478,11 +485,13 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
     },
 
     setMapping: (mapping) => {
+      const fieldMappings = mappingStateToFieldMappings(mapping);
       mappingChanged = true;
       processingRunId++;
       set({
         mappingState: mapping,
-        pipelineMappings: { fieldMappings: mappingStateToFieldMappings(mapping) },
+        pipelineMappings: { fieldMappings },
+        mappingCleared: fieldMappings.length === 0,
         isLoading: false,
         processingProgress: 0,
         processedData: [],
@@ -503,6 +512,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
       set({
         mappingState: mapping,
         pipelineMappings: { fieldMappings: fm },
+        mappingCleared: fm.length === 0,
         processedData: [],
         validationErrors: [],
       });
@@ -536,6 +546,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
           ...(state.pipelineMappings || {}),
           fieldMappings: next,
         },
+        mappingCleared: next.length === 0,
         isLoading: false,
         processingProgress: 0,
         processedData: [],
@@ -558,6 +569,7 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
           ...(state.pipelineMappings || {}),
           fieldMappings: compacted,
         },
+        mappingCleared: compacted.length === 0,
         mappingState: withEveryHeader(Object.keys(state.mappingState), fieldMappingsToMappingState(compacted)),
         isLoading: false,
         processingProgress: 0,

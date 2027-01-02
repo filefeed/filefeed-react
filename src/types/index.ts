@@ -30,7 +30,8 @@ export interface CreateWorkbookConfig {
    * `aiMappingPending` is true and the Continue button is blocked (12 s cap).
    * Falls back silently to the local mapping if unset or if the request fails.
    * Columns the user mapped by hand while waiting are never overridden, and the
-   * request is skipped when the sheet has saved `pipelineMappings`.
+   * request is skipped when the sheet has saved `pipelineMappings`. When they
+   * arrive while the request is in flight, the request ends.
    */
   aiColumnSuggestEndpoint?: string;
   /** @deprecated Has no effect. */
@@ -56,7 +57,8 @@ export interface SheetConfig {
    * columns that it does not name are matched automatically with the fields that
    * it gives no column. To keep a column out of that, name it with an empty
    * target: `{ source: "Fax", target: "" }`. When the config changes after the
-   * user or the AI changed a match in the open file, this mapping is used alone.
+   * user or the AI changed a match in the open file, this mapping is used alone,
+   * and a file whose last column was cleared stays without a match.
    */
   pipelineMappings?: PipelineMappings;
 }

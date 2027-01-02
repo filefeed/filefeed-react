@@ -256,8 +256,9 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     // can be corrected or removed. While the request is in flight the store
     // flag `aiMappingPending` blocks Continue; it clears on completion,
     // failure or the timeout. Any failure keeps the local mapping.
-    // A saved mapping that fits the file is not second-guessed. The columns it
-    // does not name then have the automatic match only.
+    // A saved mapping that fits the file is not second-guessed, also when it
+    // arrives while the request runs. The columns it does not name then have the
+    // automatic match only.
     const hasSavedMapping = Boolean(
       importedData &&
         currentSheetConfig?.pipelineMappings?.fieldMappings?.some((m) => importedData.headers.includes(m.source))
@@ -283,18 +284,22 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     );
 
     // Leaving the file (start over, manual entry, another sheet) ends the request.
+    // So does a saved mapping that fits; without it, the file is asked about again.
     useEffect(() => {
       const running = aiInflightRef.current;
-      if (running && aiColumnAttemptedRef.current !== importedData) {
+      if (running && (hasSavedMapping || aiColumnAttemptedRef.current !== importedData)) {
+        aiColumnAttemptedRef.current = null;
         running.abort();
         finishAiMapping(running);
       }
-    }, [importedData, finishAiMapping]);
+    }, [importedData, hasSavedMapping, finishAiMapping]);
 
     useEffect(() => {
       if (!aiColumnEndpoint || !importedData || !currentSheetConfig || isLoading) return;
       if (aiColumnAttemptedRef.current === importedData) return;
       aiColumnAttemptedRef.current = importedData;
+      // The user cleared every column, so the saved mapping is empty. That is no wish for other matches.
+      if (store.getState().mappingCleared) return;
 
       // A new import supersedes any request still running for the old one.
       if (aiInflightRef.current) {
