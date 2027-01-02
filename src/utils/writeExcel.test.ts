@@ -67,6 +67,7 @@ describe("textXlsx", () => {
     ["'Quoted'", "Quoted"],
     ["A name that is longer than Excel allows", "A name that is longer than Exce"],
     [`${"a".repeat(30)}😀`, "a".repeat(30)],
+    ["Team \uD83D", "Team"],
     ["History", "Sheet1"],
     ["??", "Sheet1"],
     ["", "Sheet1"],
