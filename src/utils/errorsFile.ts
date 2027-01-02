@@ -1,6 +1,7 @@
 import type { DataRow, FieldConfig, ProcessingOptions, SheetConfig } from "../types";
 import { formatDate, parseDateInFormat } from "./coerce";
 import { fileColumns } from "./csvFile";
+import type { TextRow } from "./csvFile";
 import { getDateOutputFormat, nameIdentity, namesOf } from "./dataProcessing";
 import { ENGLISH } from "../texts";
 import type { Language } from "../texts";
@@ -32,7 +33,7 @@ export function errorRowsTable(
   shown: FieldConfig[],
   { dateOutputFormat, skipRows }: Pick<ProcessingOptions, "dateOutputFormat" | "skipRows"> = {},
   language: Language = ENGLISH
-): unknown[][] {
+): TextRow[] {
   const shownKeys = new Set(shown.map((f) => f.key));
   // Headers come from the whole sheet. A column that fills two fields has the value of the first one in the grid.
   const columns = fileColumns(sheet).flatMap(({ header, fields }) => {
@@ -40,7 +41,7 @@ export function errorRowsTable(
     return field ? [{ header, field }] : [];
   });
 
-  const content: unknown[][] = [[...columns.map((c) => c.header), errorsHeader(sheet, language)]];
+  const content: TextRow[] = [[...columns.map((c) => c.header), errorsHeader(sheet, language)]];
   for (const row of rows) {
     if (row.isValid) continue;
     content.push([
@@ -51,7 +52,7 @@ export function errorRowsTable(
 
   // The importer ignores the rows with these numbers, so they stay empty.
   const skipped = new Set(skipRows);
-  const lines: unknown[][] = [];
+  const lines: TextRow[] = [];
   for (const cells of content) {
     while (skipped.has(lines.length + 1)) lines.push([]);
     lines.push(cells);

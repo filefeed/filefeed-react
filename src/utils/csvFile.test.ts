@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { fileColumns, toCsv } from "./csvFile";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { downloadTable, fileColumns, toCsv } from "./csvFile";
+import { EXCEL } from "../constants";
 import { parseCSV } from "./fileParsing";
 import type { FieldConfig, SheetConfig } from "../types";
 
@@ -80,5 +81,58 @@ describe("toCsv", () => {
   it("keeps its columns when a label and the value below it have the same semicolons", async () => {
     const data = await parseCSV(new File([toCsv([["Name", "Tags (a; b; c)"]]), '\r\nAnn,"x; y; z"'], "a.csv"));
     expect(data.rows).toEqual([{ Name: "Ann", "Tags (a; b; c)": "x; y; z" }]);
+  });
+});
+
+describe("downloadTable", () => {
+  const limits = { ...EXCEL };
+  const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+  let saved: { name: string; blob: Blob }[] = [];
+  beforeEach(() => {
+    saved = [];
+    let latest: Blob;
+    // jsdom has neither of the two.
+    URL.createObjectURL = (blob: Blob) => {
+      latest = blob;
+      return "blob:test";
+    };
+    URL.revokeObjectURL = () => {};
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push({ name: this.download, blob: latest });
+    });
+  });
+  afterEach(() => {
+    URL.createObjectURL = original.create;
+    URL.revokeObjectURL = original.revoke;
+    Object.assign(EXCEL, limits);
+  });
+
+  const TABLE = [["Name", "Errors"], ["Ann", "No"], [null, "No"]];
+  const nameOf = async (rows = TABLE, fileName = "people-errors.xlsx") => {
+    await downloadTable(rows, { name: "People", slug: "people", fields: [] }, fileName);
+    expect(saved).toHaveLength(1);
+    return saved[0].name;
+  };
+
+  it("counts every cell of the table for the limit of an Excel file", async () => {
+    Object.assign(EXCEL, { MAX_CELLS_TO_WRITE: 6 });
+    expect(await nameOf()).toBe("people-errors.xlsx");
+    saved = [];
+    expect(await nameOf([...TABLE, [], ["Bob", "No"]])).toBe("people-errors.csv");
+  });
+
+  it("gives a CSV when the Excel file is too large to be read back", async () => {
+    Object.assign(EXCEL, { MAX_FILE_MB: 0.001 });
+    expect(await nameOf()).toBe("people-errors.csv");
+  });
+
+  it("gives a CSV when a cell has more text than Excel takes", async () => {
+    const long = "a".repeat(32_768);
+    expect(await nameOf([["Name"], [long]])).toBe("people-errors.csv");
+    expect(saved[0].blob.size).toBeGreaterThan(long.length);
+  });
+
+  it.each(["rows.csv", "rows.XLSX", "rows"])("gives the file the extension of its content when the name is %j", async (fileName) => {
+    expect(await nameOf(TABLE, fileName)).toBe("rows.xlsx");
   });
 });

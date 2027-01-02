@@ -5,6 +5,7 @@ import { nameIdentity } from "./dataProcessing";
 import { decodeText } from "./decodeText";
 import { isEmptyCell, previewOf } from "./filePreview";
 import type { SheetPreview } from "./filePreview";
+import { EXCEL } from "../constants";
 import { ENGLISH } from "../texts";
 import type { Language } from "../texts";
 
@@ -281,12 +282,10 @@ async function readCsvTable(file: File, language: Language, columnNames?: readon
   return { type: "csv", grid, previews: (skipped) => [previewOf(grid.length, (i) => grid[i], skipped)] };
 }
 
-const EXCEL_IN_MEMORY_LIMIT_MB = 50;
-
 async function readExcelTable(file: File, language: Language, sheetName?: string): Promise<RawTable> {
-  if (file.size > EXCEL_IN_MEMORY_LIMIT_MB * 1024 * 1024) {
+  if (file.size > EXCEL.MAX_FILE_MB * 1024 * 1024) {
     const { say, megabytes } = language;
-    throw new Error(say("fileExcelTooLarge", { size: megabytes(file.size), limit: String(EXCEL_IN_MEMORY_LIMIT_MB) }));
+    throw new Error(say("fileExcelTooLarge", { size: megabytes(file.size), limit: String(EXCEL.MAX_FILE_MB) }));
   }
   const [{ readExcelContent }, buffer] = await Promise.all([import("./readExcel"), readFile(file, language)]);
   return { type: "excel", ...readExcelContent(new Uint8Array(buffer), sheetName, language) };

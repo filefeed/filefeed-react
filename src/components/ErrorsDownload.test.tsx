@@ -2,10 +2,12 @@ import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import * as XLSX from "xlsx";
 import FilefeedWorkbook from "./FilefeedWorkbook";
 import { ReviewStep } from "./ReviewStep";
 import { Providers } from "../provider/Providers";
 import { createWorkbookStore } from "../stores/workbookStore";
+import { EXCEL } from "../constants";
 import type { CreateWorkbookConfig, DataRow, FieldConfig, FilefeedEvents, ProcessingOptions } from "../types";
 
 const FIELDS: FieldConfig[] = [
@@ -18,7 +20,10 @@ const GOOD = "Bob,bob@x.com,2026-01-02,7";
 // The last row would be taken for a row of hints if its error messages counted.
 const FILE = `Name,Email,Hired,Salary\n"Smith, ""Al""",nope,2026-04-03,1020.5\n${GOOD}\n,b;c,soon,x\n,nope,,\n`;
 
-const downloads: { blob: Blob; name: string }[] = [];
+const downloads: File[] = [];
+const limits = { ...EXCEL };
+/** With no room for a cell, every table is too large for an Excel file. */
+const onlyCsv = () => Object.assign(EXCEL, { MAX_CELLS_TO_WRITE: 0 });
 const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
 beforeEach(() => {
   downloads.length = 0;
@@ -30,12 +35,13 @@ beforeEach(() => {
   };
   URL.revokeObjectURL = () => {};
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-    downloads.push({ blob: latest, name: this.download });
+    downloads.push(new File([latest], this.download, { type: latest.type }));
   });
 });
 afterEach(() => {
   URL.createObjectURL = original.create;
   URL.revokeObjectURL = original.revoke;
+  Object.assign(EXCEL, limits);
 });
 
 const button = (name: string | RegExp) => screen.queryByRole("button", { name }) as HTMLButtonElement | null;
@@ -53,33 +59,34 @@ interface Setup {
   events?: FilefeedEvents;
   rest?: Partial<CreateWorkbookConfig>;
 }
-function open(file: Blob | string, { fields = FIELDS, processing, events, rest }: Setup = {}) {
+function open(file: File | string, { fields = FIELDS, processing, events, rest }: Setup = {}) {
   const view = render(
     <FilefeedWorkbook
       config={{ name: "People", sheets: [{ name: "People", slug: "people", fields }], processing, ...rest }}
       events={events}
     />
   );
-  fireEvent.drop(screen.getByLabelText("File drop zone"), { dataTransfer: { files: [new File([file], "people.csv")] } });
+  fireEvent.drop(screen.getByLabelText("File drop zone"), { dataTransfer: { files: [typeof file === "string" ? new File([file], "people.csv") : file] } });
   return view;
 }
-async function toReview(file: Blob | string, options?: Setup) {
+async function toReview(file: File | string, options?: Setup) {
   const view = open(file, options);
   fireEvent.click(await enabled(/continue/i));
   await screen.findByText("Review and fix");
   return view;
 }
-async function download(): Promise<Blob> {
+async function download(): Promise<File> {
   fireEvent.click(await enabled(DOWNLOAD));
-  expect(downloads).toHaveLength(1);
-  return downloads[0].blob;
+  await waitFor(() => expect(downloads).toHaveLength(1));
+  return downloads[0];
 }
-const textOf = (blob: Blob) =>
-  new Promise<string>((resolve) => {
+const bytesOf = (blob: Blob) =>
+  new Promise<Uint8Array>((resolve) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.readAsText(blob);
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.readAsArrayBuffer(blob);
   });
+const textOf = async (blob: Blob) => new TextDecoder().decode(await bytesOf(blob));
 
 describe("the button", () => {
   it("is not there when no row has an error", async () => {
@@ -121,20 +128,40 @@ describe("the button", () => {
     fireEvent.change(cell, { target: { value: "55" } });
     fireEvent.blur(cell);
     fireEvent.click(button(/^Valid/)!);
-    expect(await textOf(await download())).toBe(
+    const file = await download();
+    expect([file.name, file.type]).toEqual(["people-errors.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]);
+    const book = XLSX.read(await bytesOf(file), { type: "array" });
+    expect(book.SheetNames).toEqual(["People"]);
+    // Each value in a cell of its own, and as the text it is: 1020.5 is no number here.
+    expect(XLSX.utils.sheet_to_json(book.Sheets.People, { header: 1 })).toEqual([
+      ["Name", "Email", "Hired", "Salary", "Errors"],
+      ['Smith, "Al"', "nope", "2026-04-03", "1020.5", "Email must be a valid email address"],
+      [, "b;c", "soon", "55", "Name is required; Email must be a valid email address; Hired must be a valid date"],
+      [, "nope", , , "Name is required; Email must be a valid email address"],
+    ]);
+    expect(button("Submit 4 rows")).toBeTruthy();
+  });
+
+  it("gives a CSV when there are too many cells for an Excel file", async () => {
+    onlyCsv();
+    await toReview(FILE);
+    const file = await download();
+    expect([file.name, file.type]).toEqual(["people-errors.csv", "text/csv;charset=utf-8"]);
+    expect(await textOf(file)).toBe(
       [
         '"Name","Email","Hired","Salary","Errors"',
         '"Smith, ""Al""","nope","2026-04-03","1020.5","Email must be a valid email address"',
-        ',"b;c","soon","55","Name is required; Email must be a valid email address; Hired must be a valid date"',
+        ',"b;c","soon","x","Name is required; Email must be a valid email address; Hired must be a valid date; Salary must be a valid number"',
         ',"nope",,,"Name is required; Email must be a valid email address"',
       ].join("\r\n")
     );
-    expect(downloads[0].name).toBe("people-errors.csv");
-    expect(button("Submit 4 rows")).toBeTruthy();
   });
 });
 
-describe("the file that comes back with the errors column in it", () => {
+describe.each(["xlsx", "csv"])("the file (%s) that comes back with the errors column in it", (kind) => {
+  beforeEach(() => {
+    if (kind === "csv") onlyCsv();
+  });
   const DATE = { "MM/dd/yyyy": "04/03/2026" } as Record<string, string>;
   it.each<[string, ProcessingOptions, string]>([
     ["no option", {}, FILE],
@@ -145,6 +172,7 @@ describe("the file that comes back with the errors column in it", () => {
     const processing = { ...options, allowInvalidRows: true };
     const first = await toReview(text, { processing });
     const file = await download();
+    expect(file.name).toBe(`people-errors.${kind}`);
     first.unmount();
 
     const onDataImported = vi.fn();
