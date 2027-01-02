@@ -5,13 +5,14 @@ import { EXCEL } from "../constants";
 import { parseCSV } from "./fileParsing";
 import type { FieldConfig, SheetConfig } from "../types";
 
-const writer = vi.hoisted(() => ({ calls: 0 }));
+const writer = vi.hoisted(() => ({ loads: 0 }));
 vi.mock("./writeExcel", async (load) => {
   const { textXlsx } = await load<typeof import("./writeExcel")>();
   return {
-    textXlsx: (...args: Parameters<typeof textXlsx>) => {
-      writer.calls++;
-      return textXlsx(...args);
+    // Counts in the line that loads the writer.
+    get textXlsx() {
+      writer.loads++;
+      return textXlsx;
     },
   };
 });
@@ -102,7 +103,7 @@ describe("downloadTable", () => {
   let saved: { name: string; blob: Blob }[] = [];
   beforeEach(() => {
     saved = [];
-    writer.calls = 0;
+    writer.loads = 0;
     let latest: Blob;
     // jsdom has neither of the two.
     URL.createObjectURL = (blob: Blob) => {
@@ -151,10 +152,13 @@ describe("downloadTable", () => {
     expect(await nameOf([[text]])).toBe("people-errors.csv");
   });
 
-  it("does not start the Excel file of a million cells with 60 characters", async () => {
+  it("does not load the writer for a million cells with 60 characters", async () => {
     const row = Array<string>(20).fill("x".repeat(60));
     expect(await nameOf(Array<string[]>(50_000).fill(row))).toBe("people-errors.csv");
-    expect(writer.calls).toBe(0);
+    expect(writer.loads).toBe(0);
+    saved = [];
+    await nameOf();
+    expect(writer.loads).toBe(1);
   });
 
   it("gives a CSV when the Excel file is too large to be read back", async () => {
