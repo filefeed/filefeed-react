@@ -119,7 +119,7 @@ export interface ProcessingOptions {
   /** Rows of the file to ignore, counted from 1 (the first row of the file). */
   skipRows?: number[];
   /**
-   * Show the link "Download a template" on the first step: a CSV file with one
+   * Show the link "Download a template" on the first step: an Excel file with one
    * header cell for each field. Default true. Not shown while `skipRows` has a
    * row number, because a row added to the template could be a skipped one.
    */
