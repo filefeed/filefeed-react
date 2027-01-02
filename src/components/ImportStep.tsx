@@ -7,7 +7,7 @@ import { ReviewFilterBar } from "./ReviewFilterBar";
 import type { FieldConfig, SheetConfig } from "../types";
 import type { UseManualEntryReturn } from "../hooks/useManualEntry";
 import { useDynamicRowCount } from "../hooks/useDynamicRowCount";
-import { downloadCsv, fileColumns } from "../utils/csvFile";
+import { downloadTemplate } from "../utils/csvFile";
 import { LAYOUT, Z_INDEX } from "../constants";
 import { useLanguage } from "../provider/LanguageContext";
 import type { Language } from "../texts";
@@ -177,12 +177,7 @@ function DropZone({
             className="ff-link"
             fz="sm"
             mt="md"
-            onClick={() =>
-              downloadCsv(
-                [fileColumns(sheetConfig).map((c) => c.header)],
-                say("templateFileName", { slug: sheetConfig.slug })
-              )
-            }
+            onClick={() => void downloadTemplate(sheetConfig, say("templateFileName", { slug: sheetConfig.slug }))}
           >
             {say("dropTemplate")}
           </UnstyledButton>
