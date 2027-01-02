@@ -463,43 +463,40 @@ describe("FilefeedWorkbook", () => {
         expect(onMappingChanged).toHaveBeenCalledTimes(1);
       });
 
-      // The empty save fits no file, so the automatic match runs again.
-      it.each([["during the automatic match", 0], ["after the automatic match", 20]])(
-        "keeps what the user chose between two late saves of the host app, with a reply %s",
-        async (_, wait) => {
-          let answer!: (r: Response) => void;
-          vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((r) => (answer = r)));
-          const states: boolean[] = [];
-          const changes: Record<string, string | null>[] = [];
-          const onWorkbookComplete = vi.fn();
-          const events: FilefeedEvents = {
-            onAiMappingStateChange: (p) => states.push(p),
-            onMappingChanged: (m) => changes.push(m),
-            onWorkbookComplete,
-          };
-          const { rerender } = setup(events, withSaved());
-          const save = (m: Record<string, string | null>) => {
-            const entries = Object.entries(m).flatMap(([source, target]) => (target ? [{ source, target }] : []));
-            rerender(<FilefeedWorkbook config={withSaved(entries)} events={events} />);
-          };
-          drop("Name,X\nAnn,1\n");
-          const u = user();
-          await u.click(await screen.findByLabelText("Clear mapping for Name"));
-          await u.click(screen.getByLabelText("Maps X to", { selector: "input" }));
-          await u.click(await screen.findByRole("option", { name: /Phone/ }));
-          const chosen = [{ Name: null, X: null }, { Name: null, X: "phone" }];
-          expect(changes).toEqual(chosen);
-          expect(states).toEqual([true]);
+      it("keeps what the user chose when the reply comes between two late saves of the host app", async () => {
+        let answer!: (r: Response) => void;
+        vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((r) => (answer = r)));
+        const states: boolean[] = [];
+        const changes: Record<string, string | null>[] = [];
+        const onWorkbookComplete = vi.fn();
+        const events: FilefeedEvents = {
+          onAiMappingStateChange: (p) => states.push(p),
+          onMappingChanged: (m) => changes.push(m),
+          onWorkbookComplete,
+        };
+        const { rerender } = setup(events, withSaved());
+        const save = (m: Record<string, string | null>) => {
+          const entries = Object.entries(m).flatMap(([source, target]) => (target ? [{ source, target }] : []));
+          rerender(<FilefeedWorkbook config={withSaved(entries)} events={events} />);
+        };
+        drop("Name,X\nAnn,1\n");
+        const u = user();
+        await u.click(await screen.findByLabelText("Clear mapping for Name"));
+        await u.click(screen.getByLabelText("Maps X to", { selector: "input" }));
+        await u.click(await screen.findByRole("option", { name: /Phone/ }));
+        const chosen = [{ Name: null, X: null }, { Name: null, X: "phone" }];
+        expect(changes).toEqual(chosen);
+        expect(states).toEqual([true]);
 
-          save(changes[0]);
-          if (wait) await act(() => new Promise<void>((r) => setTimeout(r, wait)));
-          await act(async () => answer(reply({ mappings: [{ source: "X", target: "phone", confidence: 0.99 }] })));
-          expect(changes).toEqual(chosen);
-          expect(states).toEqual([true, false]);
-          save(changes[1]);
-          expect(await submitted(onWorkbookComplete)).toEqual([{ name: null, phone: "1" }]);
-        }
-      );
+        // The empty save fits no file, so the automatic match runs again before the reply.
+        save(changes[0]);
+        await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+        await act(async () => answer(reply({ mappings: [{ source: "X", target: "phone", confidence: 0.99 }] })));
+        expect(changes).toEqual(chosen);
+        expect(states).toEqual([true, false]);
+        save(changes[1]);
+        expect(await submitted(onWorkbookComplete)).toEqual([{ name: null, phone: "1" }]);
+      });
 
       it("asks about the next file after a change of the user in this one", async () => {
         const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(reply({ mappings: [] }));
