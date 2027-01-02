@@ -134,12 +134,21 @@ describe("downloadTable", () => {
     expect(await nameOf([...TABLE, [], ["Bob", "No"]])).toBe("people-errors.csv");
   });
 
-  it("counts the characters of every cell for the limit of an Excel file", async () => {
-    // "Name", "Errors", "Ann", "No" and "No" are 17 characters.
-    Object.assign(EXCEL, { MAX_CHARS_TO_WRITE: 17 });
+  it("counts the text of every cell for the limit of an Excel file", async () => {
+    // "Name", "Errors", "Ann", "No" and "No" are 17 bytes.
+    Object.assign(EXCEL, { MAX_TEXT_BYTES_TO_WRITE: 17 });
     expect(await nameOf()).toBe("people-errors.xlsx");
     saved = [];
     expect(await nameOf([...TABLE, [null, "!"]])).toBe("people-errors.csv");
+  });
+
+  it.each([["a", 1], ["\x7f", 1], ["\x80", 2], ["ж", 2], ["\u07ff", 2], ["\u0800", 3], ["中", 3]])("counts %j as the bytes that it has in the file", async (text, bytes) => {
+    expect(new TextEncoder().encode(text)).toHaveLength(bytes);
+    Object.assign(EXCEL, { MAX_TEXT_BYTES_TO_WRITE: bytes });
+    expect(await nameOf([[text]])).toBe("people-errors.xlsx");
+    saved = [];
+    Object.assign(EXCEL, { MAX_TEXT_BYTES_TO_WRITE: bytes - 1 });
+    expect(await nameOf([[text]])).toBe("people-errors.csv");
   });
 
   it("does not start the Excel file of a million cells with 60 characters", async () => {

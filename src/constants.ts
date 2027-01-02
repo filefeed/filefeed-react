@@ -33,8 +33,9 @@ export const EXCEL = {
    */
   MAX_CELLS_TO_WRITE: 1_000_000,
   /**
-   * The most text in such a table. A million cells with this much take about as long to write as a million
-   * short ones, measured in Chrome. SheetJS needs a second more once the packed file is above 32 MB.
+   * The most text in such a table, in bytes of UTF-8. Measured in Chrome: a million cells with this much take
+   * as long to write as a million with 12 characters. With more, the packed file can go above 32 MB, and there
+   * SheetJS needs half a second longer at once.
    */
-  MAX_CHARS_TO_WRITE: 15_000_000,
+  MAX_TEXT_BYTES_TO_WRITE: 13_000_000,
 } as const;

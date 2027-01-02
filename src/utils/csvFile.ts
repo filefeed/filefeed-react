@@ -64,15 +64,26 @@ const TEXT_TYPES: ReadonlySet<FieldType> = new Set<FieldType>(["string", "email"
 const textHeadersOf = (sheet: SheetConfig): Set<string> =>
   new Set(fileColumns(sheet).filter((c) => c.fields.every((f) => TEXT_TYPES.has(f.type))).map((c) => c.header));
 
+/** The bytes of a text in UTF-8. Half an emoji counts as three and not as two, which is near enough for a limit. */
+function utf8Size(text: string): number {
+  let size = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code > 0x7f) size += code > 0x7ff ? 2 : 1;
+  }
+  return size;
+}
+
 /** Counted before the writer starts, because the page stands still while it works. */
 function isTooLargeForExcel(rows: TextRow[]): boolean {
   let cells = 0;
-  let chars = 0;
+  let bytes = 0;
   for (const row of rows) {
     cells += row.length;
-    for (const text of row) chars += text?.length ?? 0;
+    for (const text of row) if (text) bytes += utf8Size(text);
+    if (cells > EXCEL.MAX_CELLS_TO_WRITE || bytes > EXCEL.MAX_TEXT_BYTES_TO_WRITE) return true;
   }
-  return cells > EXCEL.MAX_CELLS_TO_WRITE || chars > EXCEL.MAX_CHARS_TO_WRITE;
+  return false;
 }
 
 /** The Excel file, or undefined when the table has to be a CSV. */
