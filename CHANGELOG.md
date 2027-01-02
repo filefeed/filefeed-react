@@ -16,6 +16,7 @@ This package follows [semantic versioning](https://semver.org).
 - A date typed into a review cell in another format than the grid shows is read in the order of its column. In a column with `12/25/2026`, `03/04/2026` typed by hand is now March 4. Before, it became April 3.
 - A good CSV file above 1 MB is no longer refused for "a stray or unclosed quote". It happened to some files with Windows line ends and quotes around the last cell of a row, depending on where the importer cut the file to read it in parts. In a file with a real stray quote, the row number in the message is now right in that case too.
 - A CSV file with Windows line ends is no longer read with the wrong line end when its first 1 MB ends inside one. It was rare: most files were read right, but one with an inch mark in the header, such as `Width 5"`, could get values with quote marks around them.
+- The importer finds the right delimiter of a CSV file more often when quoted cells hold another one. A comma file with the header `Name,"Tags (a; b; c)"` and the row `Ann,"x; y; z"` was read with semicolons, so no column was matched, and one with `Name,"Yes|No|"` was refused for "a stray or unclosed quote". A file with semicolons, tabs or pipes, and quoted cells that begin and end with a comma, could be refused in the same way.
 
 ## 1.0.0
 
