@@ -585,7 +585,7 @@ const MappingInterface: React.FC<MappingInterfaceProps> = ({
         if (idx >= 0) {
           // The old transform and value fixes belonged to the old field.
           if (targetField) fm[idx] = { source: sourceColumn, target: targetField, ...defaultTransformOf(targetField) };
-          else fm = fm.filter((_, i) => i !== idx);
+          else fm = fm.filter((m) => m.source !== sourceColumn);
         } else if (targetField) {
           fm.push({ source: sourceColumn, target: targetField, ...defaultTransformOf(targetField) });
         }

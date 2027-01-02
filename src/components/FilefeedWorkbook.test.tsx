@@ -196,16 +196,20 @@ describe("FilefeedWorkbook", () => {
       start?: FieldMapping[];
       /** Runs the saves. */
       save?: (run: () => void) => void;
+      /** The host app gives no saved mapping at all when there is no entry. */
+      dropsEmpty?: boolean;
+      rest?: Partial<CreateWorkbookConfig>;
     }
     /** A host app that saves each change of the user. */
-    function Host({ entries, events, start = [FULL_NAME], save = (run) => run() }: HostProps) {
+    function Host({ entries, events, start = [FULL_NAME], save = (run) => run(), dropsEmpty, rest }: HostProps) {
       const [saved, setSaved] = useState(start);
       const onMappingChanged = (m: Mapping) => {
         events.onMappingChanged?.(m);
         save(() => setSaved(entries(m)));
       };
-      const sheets = [{ name: "People", slug: "people", fields, pipelineMappings: { fieldMappings: saved } }];
-      return <FilefeedWorkbook config={{ name: "People", sheets }} events={{ ...events, onMappingChanged }} />;
+      const pipelineMappings = dropsEmpty && !saved.length ? undefined : { fieldMappings: saved };
+      const sheets = [{ name: "People", slug: "people", fields, pipelineMappings }];
+      return <FilefeedWorkbook config={{ name: "People", sheets, ...rest }} events={{ ...events, onMappingChanged }} />;
     }
     const withField = (m: Mapping) => Object.entries(m).flatMap(([source, target]) => (target ? [{ source, target }] : []));
     const withEvery = (m: Mapping) => Object.entries(m).map(([source, target]) => ({ source, target: target ?? "" }));
@@ -246,6 +250,64 @@ describe("FilefeedWorkbook", () => {
       fireEvent.click(await enabled(/continue/i));
       fireEvent.click(await enabled("Submit 1 row"));
       await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "Ann", ...expected }]));
+    });
+
+    /** An automatic match that is still to come would be done after this. */
+    const settle = () => act(() => new Promise<void>((r) => setTimeout(r, 20)));
+
+    it.each<[string, Omit<HostProps, "events">]>([
+      ["only the columns with a field", { entries: withField }],
+      ["only the columns with a field, or nothing", { entries: withField, dropsEmpty: true }],
+      ["every column", { entries: withEvery }],
+      ["in a file that came with no saved mapping", { entries: withField, start: [], dropsEmpty: true }],
+    ])("stays cleared when it is the last one, and the host app saves %s", async (_, host) => {
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({ ok: true, json: async () => ({ mappings: [] }) } as Response);
+      const onWorkbookComplete = vi.fn();
+      render(<Host {...host} events={{ onWorkbookComplete }} rest={{ aiColumnSuggestEndpoint: "/ai" }} />);
+      drop("Full Name,Email,Phone,Fax\nAnn,a@x.com,1,2\n");
+      await enabled(/continue/i);
+      const u = user();
+      const columns = host.start ? ["Phone", "Email"] : ["Phone", "Email", "Full Name"];
+      for (const column of columns) await u.click(screen.getByLabelText(`Clear mapping for ${column}`));
+      await settle();
+      expect(screen.getByText("Mapped 0 of 3 fields")).toBeTruthy();
+      // The AI is not asked for other fields either.
+      expect(fetchMock).toHaveBeenCalledTimes(host.start ? 1 : 0);
+    });
+
+    it("stays cleared when it is the last one, and the host app saves late", async () => {
+      const saves: (() => void)[] = [];
+      render(<Host entries={withField} events={{}} save={(run) => saves.push(run)} />);
+      drop(CSV);
+      const u = user();
+      for (const column of ["Phone", "Email", "Full Name"]) await u.click(await screen.findByLabelText(`Clear mapping for ${column}`));
+      for (const run of saves) act(run);
+      await settle();
+      expect(screen.getByText("Mapped 0 of 3 fields")).toBeTruthy();
+    });
+
+    it("stays cleared when it is the only one and filled two fields", async () => {
+      const start = [{ source: "Mail", target: "email" }, { source: "Mail", target: "phone" }, { source: "Name", target: "" }];
+      render(<Host entries={withField} events={{}} start={start} />);
+      drop("Name,Mail\nAnn,a@x.com\n");
+      await user().click(await screen.findByLabelText("Clear mapping for Mail"));
+      await settle();
+      expect(screen.getByText("Mapped 0 of 3 fields")).toBeTruthy();
+    });
+
+    it("ends the AI request when the host app saves it, and keeps what the user sees", async () => {
+      let answer!: (r: Response) => void;
+      vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise((r) => (answer = r)));
+      const onWorkbookComplete = vi.fn();
+      render(<Host entries={withField} events={{ onWorkbookComplete }} start={[]} rest={{ aiColumnSuggestEndpoint: "/ai" }} />);
+      drop("Name,Email,Phone\nAnn,a@x.com,1\n");
+      await user().click(await screen.findByLabelText("Clear mapping for Phone"));
+      await act(async () =>
+        answer({ ok: true, json: async () => ({ mappings: [{ source: "Email", target: "phone", confidence: 0.95 }] }) } as Response)
+      );
+      fireEvent.click(await enabled(/continue/i));
+      fireEvent.click(await enabled("Submit 1 row"));
+      await waitFor(() => expect(data(onWorkbookComplete)).toEqual([{ name: "Ann", email: "a@x.com", phone: null }]));
     });
 
     it("is in every later onMappingChanged, and so is one that the saved mapping keeps out", async () => {
@@ -329,6 +391,101 @@ describe("FilefeedWorkbook", () => {
       setup({}, config({}, { aiColumnSuggestEndpoint: "/ai", aiSuggestEndpoint: "/ai" }));
       await toReview(BAD);
       expect(button("Submit 3 rows")).toBeTruthy();
+    });
+
+    describe("with a saved mapping that arrives while the request runs", () => {
+      const fields: FieldConfig[] = ["Name", "Phone"].map((label) => ({ key: label.toLowerCase(), label, type: "string" }));
+      const withSaved = (fieldMappings?: FieldMapping[]) =>
+        config({}, {
+          sheets: [{ name: "People", slug: "people", fields, ...(fieldMappings && { pipelineMappings: { fieldMappings } }) }],
+          aiColumnSuggestEndpoint: "/ai",
+        });
+      const SAVED = [{ source: "Full Name", target: "name" }];
+      const CSV = "Full Name,Phone 1\nAnn,1\n";
+
+      async function startRequest() {
+        let answer!: (r: Response) => void;
+        const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((r) => (answer = r)));
+        const states: boolean[] = [];
+        const onMappingChanged = vi.fn();
+        const onWorkbookComplete = vi.fn();
+        const events: FilefeedEvents = { onAiMappingStateChange: (p) => states.push(p), onMappingChanged, onWorkbookComplete };
+        return {
+          fetchMock, states, onMappingChanged, onWorkbookComplete, events,
+          answer: () => answer(reply({ mappings: [{ source: "Phone 1", target: "name", confidence: 0.95 }] })),
+        };
+      }
+      const submitted = async (onWorkbookComplete: ReturnType<typeof vi.fn>) => {
+        fireEvent.click(await enabled(/continue/i));
+        fireEvent.click(await enabled("Submit 1 row"));
+        await waitFor(() => expect(onWorkbookComplete).toHaveBeenCalled());
+        return data(onWorkbookComplete);
+      };
+
+      it("keeps the saved mapping, and does not wait for the reply", async () => {
+        const { fetchMock, states, onMappingChanged, onWorkbookComplete, events, answer } = await startRequest();
+        const { rerender } = setup(events, withSaved());
+        drop(CSV);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        rerender(<FilefeedWorkbook config={withSaved(SAVED)} events={events} />);
+        const beforeReply = [...states];
+        await act(async () => answer());
+        expect(await submitted(onWorkbookComplete)).toEqual([{ name: "Ann", phone: "1" }]);
+        expect(onMappingChanged).not.toHaveBeenCalled();
+        expect(beforeReply).toEqual([true, false]);
+        expect(states).toEqual([true, false]);
+      });
+
+      it("goes on with one that is for another file", async () => {
+        const { fetchMock, onWorkbookComplete, events, answer } = await startRequest();
+        const { rerender } = setup(events, withSaved());
+        drop(CSV);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        rerender(<FilefeedWorkbook config={withSaved([{ source: "Nombre", target: "name" }])} events={events} />);
+        await act(async () => answer());
+        expect(await submitted(onWorkbookComplete)).toEqual([{ name: "1", phone: null }]);
+      });
+
+      it.each<[string, FieldMapping[] | undefined, number]>([
+        ["came while the request ran", undefined, 1],
+        ["was there before the file", SAVED, 0],
+      ])("does not ask after a change of the user when a saved mapping that %s is gone", async (_, first, requests) => {
+        const { fetchMock, states, onMappingChanged, events } = await startRequest();
+        const { rerender } = setup(events, withSaved(first));
+        drop(CSV);
+        await user().click(await screen.findByLabelText("Clear mapping for Phone 1"));
+        rerender(<FilefeedWorkbook config={withSaved([...SAVED])} events={events} />);
+        rerender(<FilefeedWorkbook config={withSaved()} events={events} />);
+        await screen.findByText(/^Mapped/);
+        await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+        expect(fetchMock).toHaveBeenCalledTimes(requests);
+        expect(states).toEqual(requests ? [true, false] : []);
+        expect(onMappingChanged).toHaveBeenCalledTimes(1);
+      });
+
+      it("asks about the next file after a change of the user in this one", async () => {
+        const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(reply({ mappings: [] }));
+        const ref = createRef<FilefeedWorkbookRef>();
+        render(<FilefeedWorkbook ref={ref} config={withSaved()} />);
+        drop(CSV);
+        await user().click(await screen.findByLabelText("Clear mapping for Phone 1"));
+        act(() => ref.current!.reset());
+        drop(CSV);
+        await screen.findByLabelText("Clear mapping for Phone 1");
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      });
+
+      it("asks again when the saved mapping is gone and the user changed nothing", async () => {
+        const { fetchMock, onWorkbookComplete, events, answer } = await startRequest();
+        const { rerender } = setup(events, withSaved());
+        drop(CSV);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        rerender(<FilefeedWorkbook config={withSaved(SAVED)} events={events} />);
+        rerender(<FilefeedWorkbook config={withSaved()} events={events} />);
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+        await act(async () => answer());
+        expect(await submitted(onWorkbookComplete)).toEqual([{ name: "1", phone: null }]);
+      });
     });
 
     it("offers suggested values in Strict Mode, and only allowed ones", async () => {
