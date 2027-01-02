@@ -58,6 +58,11 @@ describe("parseCSV", () => {
     expect(detectDelimiter(text)).toBe(",");
   });
 
+  it("looks at a quoted cell in the last of the rows that are counted, with Windows line ends", () => {
+    const text = `Name,Tags (a; b; c)\r\n${"Ann,x; y; z\r\n".repeat(23)}Bob,"x; y; z"\r\n`;
+    expect(detectDelimiter(text)).toBe(",");
+  });
+
   // All of these are read right when no quote is looked at. A rule about quotes must not change that.
   it.each([
     ["a comma in a name", "|", 'Last, First|Address\nSmith, Ann|"1 Main St, Boston, MA"\nJones, Bob|"2 Elm St, Austin, TX"\n'],
@@ -143,6 +148,35 @@ describe("parseCSV", () => {
   it("keeps quoted commas, quotes and line breaks", async () => {
     const r = await csv('a,b\r\n"x, y","say ""hi""\nthere"\r\n');
     expect(r.rows).toEqual([{ a: "x, y", b: 'say "hi"\nthere' }]);
+  });
+
+  describe("with two kinds of line end", () => {
+    const ROWS = [{ a: "1", b: "2" }, { a: "3", b: "4" }, { a: "5", b: "6" }];
+
+    it.each([[","], [";"], ["\t"], ["|"]])("reads the rows with %j as the delimiter", async (d) => {
+      const [header, ...rows] = ["a,b", "1,2", "3,4", "5,6"].map((row) => row.replace(",", d));
+      for (const text of [`${header}\r\n${rows.join("\n")}\n`, `${header}\n${rows.join("\r\n")}`, `${header}\r${rows.join("\n")}\n`]) {
+        expect(await csv(text)).toMatchObject({ headers: ["a", "b"], rows: ROWS });
+      }
+    });
+
+    it("reads one column", async () => {
+      const r = await csv("Email\r\na@x.com\nb@x.com\n");
+      expect(r).toMatchObject({ headers: ["Email"], rows: [{ Email: "a@x.com" }, { Email: "b@x.com" }] });
+    });
+
+    it("keeps the line break in a quoted cell as it is", async () => {
+      const r = await csv('a,b\r\n"1\r\nx",2\n"3\ny","4\r\n"\n');
+      expect(r.rows).toEqual([{ a: "1\r\nx", b: "2" }, { a: "3\ny", b: "4" }]);
+    });
+
+    it("keeps a CR with no LF after it in its cell", async () => {
+      expect((await csv("a,b\nMain St\r5,2\r\n3,4\n")).rows).toEqual([{ a: "Main St\r5", b: "2" }, { a: "3", b: "4" }]);
+    });
+
+    it("gives the right row number for a stray quote", async () => {
+      await expect(csv('a,b\r\n1,2\n3,4\n"5"x,6\n')).rejects.toThrow("quote near row 4.");
+    });
   });
 
   it("reads one column", async () => {
@@ -251,24 +285,30 @@ describe("parseCSV", () => {
 });
 
 describe("parseCSV with a file above 1 MB", () => {
-  /** The file is read in slices of this many characters. */
+  /** The file is read in slices of this many characters, and then up to the end of a row. */
   const SLICE = 1024 * 1024;
   const ROW = '"1234","abcde"\r\n';
 
+  /** Rows that are `chars` characters long together. */
+  function rowsOf(chars: number) {
+    const count = Math.floor(chars / ROW.length) - 1;
+    const padding = "x".repeat(chars - count * ROW.length - '"","b"\r\n'.length);
+    return `"${padding}","b"\r\n${ROW.repeat(count)}`;
+  }
+
   /**
-   * A file with the end of slice number `slice` right between `before` and
-   * `after`. `line` is the line of the file where `before` starts.
+   * A file in which slice number `slice` has its last character right between
+   * `before` and `after`, when the slices before it end with a row. `line` is
+   * the line of the file where `before` starts.
    */
   function cutBetween(slice: number, before: string, after: string, rowsAfter = 1000) {
     const header = '"a","b"\r\n';
-    const room = slice * SLICE - header.length - before.length;
-    const count = Math.floor(room / ROW.length) - 1;
-    const padding = "x".repeat(room - count * ROW.length - '"","b"\r\n'.length);
-    const start = `${header}"${padding}","b"\r\n${ROW.repeat(count)}${before}`;
-    expect(start).toHaveLength(slice * SLICE);
-    // A first slice that would end inside a line end is made one shorter, and the next ones move with it.
-    if (slice > 1) expect(start.startsWith("\r\n", SLICE - 1)).toBe(false);
-    return { text: start + after + ROW.repeat(rowsAfter), line: count + 3 };
+    const slices = Array.from({ length: slice }, (_, i) =>
+      rowsOf(SLICE - (i === 0 ? header.length : 0) - (i === slice - 1 ? before.length : 0))
+    );
+    const start = header + slices.join("");
+    expect(start.length + before.length).toBe(slice * SLICE);
+    return { text: start + before + after + ROW.repeat(rowsAfter), line: start.split("\n").length };
   }
 
   describe.each([[1], [2]])("at the end of slice %i", (slice) => {
@@ -302,21 +342,23 @@ describe("parseCSV with a file above 1 MB", () => {
   });
 
   // Papa Parse guesses the line end from the first 1 MB, and leaves out all text between two quotes.
+  // When the guess is CR, a CR inside a cell ends a row.
   it.each([
-    ["an inch mark in the header", 'Name,Width 5"', (x: string) => `"1${x}","2"`, 50_000, ["1", "2"]],
-    ["a comma in every cell of a semicolon file", 'Smith, J, 5";b', (x: string) => `"x, y, ${x}";"2"`, 50_000, ["x, y,", "2"]],
-    ["one row that fills the first 1 MB", "a,b", (x: string) => `"1${x}","2"`, 0, ["1", "2"]],
-  ])("finds the line end when 1 MB ends inside one, with %s", async (_, header, row, count, values) => {
+    ["an inch mark in the header", 'Name,Width 5"', (x: string) => `"1${x}","2"`, 50_000, ["1", "2"], "x\ry,2"],
+    ["a comma in every cell of a semicolon file", 'Smith, J, 5";b', (x: string) => `"x, y, ${x}";"2"`, 50_000, ["x, y,", "2"], "x\ry;2"],
+    ["one row that fills the first 1 MB", "a,b", (x: string) => `"1${x}","2"`, 0, ["1", "2"], "x\ry,2"],
+  ])("finds the line end when 1 MB ends inside one, with %s", async (_, header, row, count, values, withCr) => {
     const line = `${row("")}\r\n`;
     const start = `${header}\r\n${line.repeat(count)}`;
     const padding = "x".repeat(SLICE + 1 - start.length - line.length);
-    const text = `${start}${row(padding)}\r\n${line.repeat(100)}`;
+    const text = `${start}${row(padding)}\r\n${line.repeat(100)}${withCr}\r\n`;
     expect(text.slice(SLICE - 1, SLICE + 1)).toBe("\r\n");
 
     const { rows } = await csv(text);
-    expect(rows).toHaveLength(count + 1 + 100);
+    expect(rows).toHaveLength(count + 1 + 100 + 1);
     expect(Object.values(rows[0])).toEqual(count ? values : [`1${padding}`, "2"]);
-    expect(Object.values(rows[rows.length - 1])).toEqual(values);
+    expect(Object.values(rows[rows.length - 2])).toEqual(values);
+    expect(Object.values(rows[rows.length - 1])).toEqual(["x\ry", "2"]);
   });
 });
 

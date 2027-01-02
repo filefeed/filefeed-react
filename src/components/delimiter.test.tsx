@@ -58,3 +58,12 @@ describe("text with semicolons and no quotes in a comma file", () => {
     expect(imported.mock.calls[1][0].headers).toEqual(["Ann", "x; y; z"]);
   });
 });
+
+it.each([
+  ["two columns", 'Name,Notes\r\nAnn,x\nBob,"y\r\nz"\n', [{ Name: "Ann", Notes: "x" }, { Name: "Bob", Notes: "y\r\nz" }]],
+  ["one column", "Name\r\nAnn\nBob\n", [{ Name: "Ann" }, { Name: "Bob" }]],
+])("a file with a Windows line end after the header only gives its rows, with %s", async (_, text, rows) => {
+  const imported = drop({ fields: [{ key: "name", label: "Name", type: "string" }] }, text);
+  await waitFor(() => expect(imported).toHaveBeenCalledTimes(1));
+  expect(imported.mock.calls[0][0].rows).toEqual(rows);
+});

@@ -1,6 +1,6 @@
 import Papa from "papaparse";
-import type { ParseLocalConfig, Parser, ParseResult } from "papaparse";
 import type { ImportedData, MetadataRowInfo } from "../types";
+import { endsRowsWithCr, readRows } from "./csvRows";
 import { nameIdentity } from "./dataProcessing";
 import { decodeText } from "./decodeText";
 import { isEmptyCell, previewOf } from "./filePreview";
@@ -133,7 +133,11 @@ export function gridToImportedData(
   };
 }
 
-const CSV_CHUNK_CHARS = 1024 * 1024;
+/** A CSV file is read in slices of this many characters, and then up to the end of a row. */
+const SLICE_CHARS = 1024 * 1024;
+
+/** The rows of a CSV file that the delimiter is found with. */
+const SAMPLE_ROWS = 25;
 
 const DELIMITERS = [",", ";", "\t", "|"];
 
@@ -194,15 +198,17 @@ function brokenCellOwner(text: string, end: number, delimiter: string): string |
  */
 export function detectDelimiter(text: string, columnNames: readonly string[] = []): string {
   const known = new Set(columnNames.map(nameIdentity).filter(Boolean));
-  const splits = DELIMITERS.map((delimiter) => ({
-    delimiter,
-    ...Papa.parse<string[]>(text, { delimiter, preview: 25, skipEmptyLines: "greedy" }),
-  }));
+  const crEndsRow = endsRowsWithCr(text);
+  const splits = DELIMITERS.map((delimiter) => {
+    const sample = readRows(text, { delimiter, crEndsRow }, 0, { rows: SAMPLE_ROWS });
+    const { data } = Papa.parse<string[]>(sample.text, { delimiter, newline: "\n", skipEmptyLines: "greedy" });
+    return { delimiter, data, end: sample.end };
+  });
   const headerIndex = Math.min(...splits.flatMap(({ data }) => {
     const index = data.findIndex((row) => row.length > 1);
     return index < 0 ? [] : [index];
   }));
-  const found = splits.map(({ delimiter, data, meta }) => {
+  const found = splits.map(({ delimiter, data, end }) => {
     const counts = new Map<number, number>();
     for (const row of data) if (row.length > 1) counts.set(row.length, (counts.get(row.length) ?? 0) + 1);
     let best = { share: 0, width: 1 };
@@ -211,7 +217,7 @@ export function detectDelimiter(text: string, columnNames: readonly string[] = [
       if (share > best.share || (share === best.share && width > best.width)) best = { share, width };
     }
     const names = (data[headerIndex] ?? []).filter((cell) => known.has(nameIdentity(cell))).length;
-    return { delimiter, ...best, names, end: meta.cursor };
+    return { delimiter, ...best, names, end };
   }).sort((a, b) => b.share - a.share || b.names - a.names || b.width - a.width);
 
   const good = found.find(({ delimiter, share, end }) => {
@@ -222,51 +228,25 @@ export function detectDelimiter(text: string, columnNames: readonly string[] = [
   return (good ?? found[0]).delimiter;
 }
 
-/**
- * The first quote error that is a fault of the file. When a slice ends after a
- * closing quote and the CR of its line end, or a space, Papa Parse reports a
- * stray quote in the row it did not finish, and reads that row again with the
- * next slice. In a good file that is the only error of the slice, so a file
- * with two is refused at once, without reading the rest.
- */
-function findQuoteError({ data, errors }: ParseResult<string[]>) {
-  const found = errors.filter((e) => e.type === "Quotes");
-  return found.length > 1 ? found[0] : found.find((e) => (e.row ?? 0) < data.length);
-}
-
 /** Parses in slices and hands control back between them, so the page stays responsive. */
-function parseCsvText(text: string, { say }: Language, columnNames?: readonly string[]): Promise<unknown[][]> {
-  // Papa Parse guesses the line end from the first 1 MB. A CR at the end of it, without its LF, can make the guess CR.
-  const cutsLineEnd = text.startsWith("\r\n", CSV_CHUNK_CHARS - 1);
-  const chunkSize = cutsLineEnd ? CSV_CHUNK_CHARS - 1 : CSV_CHUNK_CHARS;
-  return new Promise((resolve, reject) => {
-    const grid: unknown[][] = [];
-    let failed = false;
-    const config = {
-      header: false,
-      delimiter: detectDelimiter(cutsLineEnd ? text.slice(0, chunkSize) : text, columnNames),
-      skipEmptyLines: false,
-      chunkSize,
-      chunk: (result: ParseResult<string[]>, parser: Parser) => {
-        const quoteError = findQuoteError(result);
-        if (quoteError) {
-          failed = true;
-          parser.abort();
-          reject(new Error(say("fileStrayQuote", { row: String(grid.length + (quoteError.row ?? 0) + 1) })));
-          return;
-        }
-        for (const row of result.data) grid.push(row);
-        parser.pause();
-        setTimeout(() => parser.resume(), 0);
-      },
-      complete: () => {
-        if (!failed) resolve(grid);
-      },
-      error: (err: Error) => reject(err),
-    };
-    // The typings only allow `chunk` for File input; strings work the same way.
-    Papa.parse(text as unknown as File, config as unknown as ParseLocalConfig<string[], File>);
-  });
+async function parseCsvText(text: string, { say }: Language, columnNames?: readonly string[]): Promise<unknown[][]> {
+  const delimiter = detectDelimiter(text, columnNames);
+  const format = { delimiter, crEndsRow: endsRowsWithCr(text) };
+  const grid: unknown[][] = [];
+  for (let start = 0; start < text.length; ) {
+    const slice = readRows(text, format, start, { chars: SLICE_CHARS });
+    const { data, errors } = Papa.parse<string[]>(slice.text, { delimiter, newline: "\n" });
+    const quoteError = errors.find((e) => e.type === "Quotes");
+    if (quoteError) {
+      throw new Error(say("fileStrayQuote", { row: String(grid.length + (quoteError.row ?? 0) + 1) }));
+    }
+    // Papa Parse gives an empty row for the nothing after the last line end.
+    if (slice.text.endsWith("\n")) data.pop();
+    for (const row of data) grid.push(row);
+    start = slice.end;
+    if (start < text.length) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return grid;
 }
 
 interface RawTable {
