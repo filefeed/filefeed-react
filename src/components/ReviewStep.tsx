@@ -21,7 +21,7 @@ import {
   type ValueMappingSuggestion,
 } from "../utils/valueMapping";
 import { cellText } from "../utils/findReplace";
-import { downloadCsv } from "../utils/csvFile";
+import { downloadTable } from "../utils/csvFile";
 import { errorRowsTable } from "../utils/errorsFile";
 
 const LINE = "1px solid var(--ff-border)";
@@ -516,8 +516,9 @@ export function ReviewStep({ store, sheetConfig, onSubmit, onBack, isSubmitting,
 
   const downloadInvalidRows = () => {
     const { processedData: latest, config } = store.getState();
-    downloadCsv(
+    void downloadTable(
       errorRowsTable(latest, sheetConfig, columns, config.processing, language),
+      sheetConfig,
       say("errorsFileName", { slug: sheetConfig.slug })
     );
   };

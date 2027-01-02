@@ -32,7 +32,7 @@ const GERMAN: Partial<FilefeedTexts> = {
   booleanTrue: "Ja",
   booleanFalse: "Nein",
   errorsFileHeader: "Fehler",
-  errorsFileName: "{slug}-fehler.csv",
+  errorsFileName: "{slug}-fehler.xlsx",
   submitDone: "{count} gesendet",
   ruleRequired: "{label} fehlt",
   ruleEmail: "{label} ist keine Adresse",
@@ -76,9 +76,9 @@ const click = async (name: string | RegExp) =>
     expect(button.disabled).toBe(false);
     return button;
   }));
-const drop = (text: string | Blob) =>
-  fireEvent.drop(screen.getByLabelText("Dateiablage"), { dataTransfer: { files: [new File([text], "leute.csv")] } });
-async function toReview(text: string | Blob) {
+const drop = (content: string | Blob, name = "leute.csv") =>
+  fireEvent.drop(screen.getByLabelText("Dateiablage"), { dataTransfer: { files: [new File([content], name)] } });
+async function toReview(text: string) {
   drop(text);
   await click("Weiter");
   await screen.findByText("Prüfen");
@@ -303,11 +303,11 @@ describe("the file of rows with errors", () => {
     const view = render(importer(setup));
     await toReview(`${BAD},nope,\n`);
     await click("Fehler herunterladen");
-    expect(name).toBe("leute-fehler.csv");
+    await waitFor(() => expect(name).toBe("leute-fehler.xlsx"));
     view.unmount();
 
     render(importer({ ...setup, rest: { aiColumnSuggestEndpoint: "/ai" } }));
-    drop(blob);
+    drop(blob, name);
     await waitFor(() => expect(onDataImported).toHaveBeenCalledTimes(2));
     expect(onDataImported.mock.calls[1][0].headers).toEqual(["Name", "Mail", "Aktiv", "Fehler"]);
     expect(onDataImported.mock.calls[1][0].rows).toHaveLength(4);

@@ -1,20 +1,36 @@
 import { describe, it, expect } from "vitest";
 import { read } from "xlsx";
-import { headerRowXlsx } from "./writeExcel";
+import { textXlsx } from "./writeExcel";
 import { parseExcel } from "./fileParsing";
 
-const sheetName = (name: string) => read(headerRowXlsx(["A"], name), { type: "array" }).SheetNames[0];
+const sheetName = (name: string) => read(textXlsx([["A"]], name), { type: "array" }).SheetNames[0];
 
-describe("headerRowXlsx", () => {
+describe("textXlsx", () => {
   it.each([
     "Size; color", "Size, color", "Size\tcolor", "Size\ncolor", 'The "code"', "<b>R&D</b>", "Città", "Име", "00042", "2024-01-15",
-    "=1+1", "@name", "TRUE", "😀",
-  ])("keeps %j as one column", async (label) => {
-    const data = await parseExcel(new File([headerRowXlsx([label, "Other"], "People")], "a.xlsx")).catch((e: Error) => e);
-    // A file with headers only is not imported, so the cells are looked at too.
-    expect(data).toMatchObject({ message: "The file has column headers but no rows of data." });
-    const sheet = read(headerRowXlsx([label, "Other"], "People"), { type: "array" }).Sheets.People;
-    expect([sheet.A1.t, sheet.A1.v, sheet.A1.f, sheet.B1.v]).toEqual(["s", label, undefined, "Other"]);
+    "=1+1", "@name", "TRUE", "😀", "1020.5", "1,5", "1e5", "#N/A", "&amp;", "a\rb", "a\u0001b", "_x0041_", "_X000d_x0041__x005F_", "_x41_",
+  ])("keeps %j as text, in a header and in a row", async (text) => {
+    const file = textXlsx([[text, "Other"], [null, text], [text, "x"]], "People");
+    const sheet = read(file, { type: "array" }).Sheets.People;
+    for (const cell of [sheet.A1, sheet.B2, sheet.A3]) expect([cell.t, cell.v, cell.f]).toEqual(["s", text, undefined]);
+    expect(sheet.A2).toBeUndefined();
+    const { headers, rows } = await parseExcel(new File([file], "a.xlsx"));
+    expect({ headers, rows }).toEqual({ headers: [text, "Other"], rows: [{ [text]: "", Other: text }, { [text]: text, Other: "x" }] });
+  });
+
+  it("writes a line break of Windows as the one that Excel has", () => {
+    const sheet = read(textXlsx([["one\r\ntwo\nthree"]], "People"), { type: "array" }).Sheets.People;
+    expect(sheet.A1.v).toBe("one\ntwo\nthree");
+  });
+
+  it("does not write a cell with more text than Excel takes", () => {
+    expect(() => textXlsx([["a".repeat(32_767)]], "People")).not.toThrow();
+    expect(() => textXlsx([["a".repeat(32_768)]], "People")).toThrow();
+  });
+
+  it("takes the widths of the columns from the headers, also below empty rows", () => {
+    const book = read(textXlsx([[], ["Name", "a".repeat(20), "b".repeat(90)], ["x".repeat(30), "", ""]], "P"), { type: "array", cellStyles: true });
+    expect(book.Sheets.P["!cols"]!.map((c) => c.wch)).toEqual([12, 22, 40]);
   });
 
   it.each([
