@@ -1,6 +1,7 @@
 import Papa from "papaparse";
 import type { ImportedData, MetadataRowInfo } from "../types";
-import { endsRowsWithCr, readRows } from "./csvRows";
+import { lineEndOf, readRows } from "./csvRows";
+import type { LineEnd } from "./csvRows";
 import { nameIdentity } from "./dataProcessing";
 import { decodeText } from "./decodeText";
 import { isEmptyCell, previewOf } from "./filePreview";
@@ -180,6 +181,47 @@ function brokenCellOwner(text: string, end: number, delimiter: string): string |
   return owner;
 }
 
+interface Sample {
+  delimiter: string;
+  /** The rows with something in them. */
+  data: string[][];
+  /** Where the sample ends in the file. */
+  end: number;
+}
+
+/**
+ * Whether the rows are the same when only this line end ends one. A quote error
+ * proves nothing: the cell can go on over the line ends that follow.
+ */
+function hasNoOtherLineEnd(text: string, lineEnd: LineEnd, { delimiter, data, end }: Sample): boolean {
+  const only = Papa.parse<string[]>(text.slice(0, end), { delimiter, newline: lineEnd, skipEmptyLines: "greedy" });
+  return only.errors.length === 0 && JSON.stringify(only.data) === JSON.stringify(data);
+}
+
+/**
+ * The first rows of the file, split by each delimiter.
+ *
+ * A cell is a quoted one only under its own delimiter. Under another one, a line
+ * break in it would end a row, and the pieces can look like good rows: in a file
+ * with semicolons, `"Boston, MA\nAustin, TX"` gives two rows with a comma. So
+ * when one delimiter shows that the file has a single kind of line end, no other
+ * line break ends a row for any of them.
+ */
+function sampleRows(text: string): Sample[] {
+  const lineEnd = lineEndOf(text);
+  const samples = DELIMITERS.map((delimiter) => {
+    const rows = readRows(text, { delimiter, lineEnd }, 0, { rows: SAMPLE_ROWS });
+    const { data } = Papa.parse<string[]>(rows.text, { delimiter, newline: "\n", skipEmptyLines: "greedy" });
+    return { delimiter, data, end: rows.end };
+  });
+  if (lineEnd === "\n" || !samples.some((sample) => hasNoOtherLineEnd(text, lineEnd, sample))) return samples;
+  return DELIMITERS.map((delimiter) => {
+    const config = { delimiter, newline: lineEnd, preview: SAMPLE_ROWS, skipEmptyLines: "greedy" } as const;
+    const { data, meta } = Papa.parse<string[]>(text, config);
+    return { delimiter, data, end: meta.cursor };
+  });
+}
+
 /**
  * The delimiter that splits the most rows into the same number of columns. When
  * two split as many, the one with more of `columnNames` in its header wins, and
@@ -198,12 +240,7 @@ function brokenCellOwner(text: string, end: number, delimiter: string): string |
  */
 export function detectDelimiter(text: string, columnNames: readonly string[] = []): string {
   const known = new Set(columnNames.map(nameIdentity).filter(Boolean));
-  const crEndsRow = endsRowsWithCr(text);
-  const splits = DELIMITERS.map((delimiter) => {
-    const sample = readRows(text, { delimiter, crEndsRow }, 0, { rows: SAMPLE_ROWS });
-    const { data } = Papa.parse<string[]>(sample.text, { delimiter, newline: "\n", skipEmptyLines: "greedy" });
-    return { delimiter, data, end: sample.end };
-  });
+  const splits = sampleRows(text);
   const headerIndex = Math.min(...splits.flatMap(({ data }) => {
     const index = data.findIndex((row) => row.length > 1);
     return index < 0 ? [] : [index];
@@ -231,7 +268,7 @@ export function detectDelimiter(text: string, columnNames: readonly string[] = [
 /** Parses in slices and hands control back between them, so the page stays responsive. */
 async function parseCsvText(text: string, { say }: Language, columnNames?: readonly string[]): Promise<unknown[][]> {
   const delimiter = detectDelimiter(text, columnNames);
-  const format = { delimiter, crEndsRow: endsRowsWithCr(text) };
+  const format = { delimiter, lineEnd: lineEndOf(text) };
   const grid: unknown[][] = [];
   for (let start = 0; start < text.length; ) {
     const slice = readRows(text, format, start, { chars: SLICE_CHARS });

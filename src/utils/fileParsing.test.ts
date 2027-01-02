@@ -1,6 +1,9 @@
-import { describe, it, expect } from "vitest";
+import Papa from "papaparse";
+import { describe, it, expect, vi } from "vitest";
 import * as XLSX from "xlsx";
 import { detectDelimiter, detectMetadataRow, gridToImportedData, parseCSV, parseExcel } from "./fileParsing";
+
+const original = Papa.parse;
 
 const file = (content: BlobPart, name = "data.csv") => new File([content], name);
 const csv = (content: BlobPart, maxRows?: number, options?: Parameters<typeof parseCSV>[2]) =>
@@ -61,6 +64,22 @@ describe("parseCSV", () => {
   it("looks at a quoted cell in the last of the rows that are counted, with Windows line ends", () => {
     const text = `Name,Tags (a; b; c)\r\n${"Ann,x; y; z\r\n".repeat(23)}Bob,"x; y; z"\r\n`;
     expect(detectDelimiter(text)).toBe(",");
+  });
+
+  // A cell is quoted only under its own delimiter. Its line breaks must not make rows for another one.
+  it.each([["\r\n"], ["\r"]])("is not misled by lines in a quoted cell that hold another delimiter, with %j as the line end", (end) => {
+    const file = (...rows: string[]) => rows.map((row) => row + end).join("");
+    const cities = ['"Boston, MA\nAustin, TX"', '"Reno, NV\nMiami, FL"'];
+    expect(detectDelimiter(file("Name;City, State", `Ann;${cities[0]}`, `Bob;${cities[1]}`))).toBe(";");
+    expect(
+      detectDelimiter(file("Report", "Name;Email;City, State", `Ann;a@x.com;${cities[0]}`, `Bob;b@x.com;${cities[1]}`), ["Name", "Email"])
+    ).toBe(";");
+    const tags = ["Ann", "Bob", "Cid"].map((name) => `${name},1,"size; L\ncolor; red\nfit; slim"`);
+    expect(detectDelimiter(file("Report", "Name,Id,Tags", ...tags), ["Name"])).toBe(",");
+  });
+
+  it("finds the delimiter of a file with CR line ends and another delimiter in most rows", () => {
+    expect(detectDelimiter("Notes, x|P\rA,b,c|1\rB,c,d|2\r")).toBe("|");
   });
 
   // All of these are read right when no quote is looked at. A rule about quotes must not change that.
@@ -160,6 +179,13 @@ describe("parseCSV", () => {
       }
     });
 
+    it.each([
+      [";", "decimal commas", "a;b\r\n2,5;1\n2,5;1\n"],
+      ["|", "commas in the header and a quoted cell in each row", 'c, d|c, d\r\n"3"|1\n"3"|1\n'],
+    ])("finds %j as the delimiter with %s", (d, _, text) => {
+      expect(detectDelimiter(text)).toBe(d);
+    });
+
     it("reads one column", async () => {
       const r = await csv("Email\r\na@x.com\nb@x.com\n");
       expect(r).toMatchObject({ headers: ["Email"], rows: [{ Email: "a@x.com" }, { Email: "b@x.com" }] });
@@ -172,6 +198,7 @@ describe("parseCSV", () => {
 
     it("keeps a CR with no LF after it in its cell", async () => {
       expect((await csv("a,b\nMain St\r5,2\r\n3,4\n")).rows).toEqual([{ a: "Main St\r5", b: "2" }, { a: "3", b: "4" }]);
+      expect(await csv("a\rb,c\r\n1,2\r\n3,4\r\n")).toMatchObject({ headers: ["a\rb", "c"], rows: [{ c: "2" }, { c: "4" }] });
     });
 
     it("gives the right row number for a stray quote", async () => {
@@ -339,6 +366,28 @@ describe("parseCSV with a file above 1 MB", () => {
         `The file could not be read: there is a stray or unclosed quote near row ${line + offset}.`
       );
     });
+  });
+
+  it("hands control back to the page between the slices", async () => {
+    let turn = 0;
+    let timer = setTimeout(function next() {
+      turn++;
+      timer = setTimeout(next, 0);
+    }, 0);
+    const parse = vi.spyOn(Papa, "parse");
+    const turns: number[] = [];
+    try {
+      const text = `a,b\r\n${ROW.repeat((3 * SLICE) / ROW.length)}`;
+      parse.mockImplementation(((...args: Parameters<typeof Papa.parse>) => {
+        if (String(args[0]).length > SLICE / 2) turns.push(turn);
+        return original(...args);
+      }) as typeof Papa.parse);
+      expect((await csv(text)).rows).toHaveLength((3 * SLICE) / ROW.length);
+    } finally {
+      clearTimeout(timer);
+      parse.mockRestore();
+    }
+    expect(new Set(turns).size).toBeGreaterThanOrEqual(3);
   });
 
   // Papa Parse guesses the line end from the first 1 MB, and leaves out all text between two quotes.

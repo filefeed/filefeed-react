@@ -3,10 +3,12 @@ import Papa from "papaparse";
 /** Papa Parse guesses the line end from this many characters. */
 const GUESS_CHARS = 1024 * 1024;
 
+export type LineEnd = "\n" | "\r\n" | "\r";
+
 export interface CsvFormat {
   delimiter: string;
-  /** Whether a CR with no LF after it ends a row. See `endsRowsWithCr`. */
-  crEndsRow: boolean;
+  /** What `lineEndOf` gives for the file. */
+  lineEnd: LineEnd;
 }
 
 export interface CsvRows {
@@ -16,15 +18,11 @@ export interface CsvRows {
   end: number;
 }
 
-/**
- * Whether a CR with no LF after it ends a row. It does in a file for which Papa
- * Parse picks CR. In any other file it is a character of a cell, as in an
- * address that was cut from a text with Windows line ends.
- */
-export function endsRowsWithCr(file: string): boolean {
+/** The line end that Papa Parse picks for the file. The file can have other ones too. */
+export function lineEndOf(file: string): LineEnd {
   // A CR at the end of the sample, without its LF, can make the guess CR.
   const end = file.startsWith("\r\n", GUESS_CHARS - 1) ? GUESS_CHARS - 1 : GUESS_CHARS;
-  return Papa.parse(file.slice(0, end), { delimiter: ",", preview: 1 }).meta.linebreak === "\r";
+  return Papa.parse(file.slice(0, end), { delimiter: ",", preview: 1 }).meta.linebreak as LineEnd;
 }
 
 /**
@@ -36,14 +34,19 @@ export function endsRowsWithCr(file: string): boolean {
  * LF, and a quoted cell keeps its own. What counts as a quoted cell is the same
  * as in Papa Parse: a quote is its first character, and after the closing one
  * nothing but spaces comes before the delimiter or the line end.
+ *
+ * A CR with no LF after it ends a row only when it is the line end of the file.
+ * In any other file it is a character of a cell, as in an address that was cut
+ * from a text with Windows line ends.
  */
 export function readRows(
   file: string,
-  { delimiter, crEndsRow }: CsvFormat,
+  { delimiter, lineEnd }: CsvFormat,
   start: number,
   limit: { rows?: number; chars?: number } = {}
 ): CsvRows {
   const { rows = Infinity, chars = Infinity } = limit;
+  const crEndsRow = lineEnd === "\r";
   const special = /["\r\n]/g;
   const cellEnd = new RegExp(`\\s*?(?:[${delimiter}\\n${crEndsRow ? "\\r" : ""}]|$)`, "y");
   let text = "";
