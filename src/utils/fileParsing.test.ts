@@ -76,8 +76,12 @@ describe("parseCSV", () => {
     ).toBe(";");
     const tags = ["Ann", "Bob", "Cid"].map((name) => `${name},1,"size; L\ncolor; red\nfit; slim"`);
     expect(detectDelimiter(file("Report", "Name,Id,Tags", ...tags), ["Name"])).toBe(",");
-    // A script that adds a row can end it with LF.
-    expect(detectDelimiter(`${file("Name;City, State", `Ann;${cities[0]}`)}Bob;Reno, NV\n`)).toBe(";");
+    // A script that adds a row can end it with LF, and a blank line can follow.
+    const added = `${file("Name;City, State", `Ann;${cities[0]}`)}Bob;Reno, NV\n`;
+    expect(detectDelimiter(added)).toBe(";");
+    expect(detectDelimiter(`${added}\n`)).toBe(";");
+    const header = file("Name;City, State");
+    expect(detectDelimiter(`${header}${file(`Ann;${cities[0]}`).repeat(23)}Bob;Reno, NV\n\n`)).toBe(";");
   });
 
   it("looks at no row after the ones that are counted, with Windows line ends", () => {

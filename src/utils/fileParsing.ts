@@ -190,13 +190,14 @@ interface Sample {
 }
 
 /**
- * Whether the rows are the same when only this line end ends one. The last one
- * of the file does not count, since no row comes after it. A quote error proves
- * nothing: the cell can go on over the line ends that follow.
+ * Whether the rows are the same when only this line end ends one. Those at the
+ * end of the file do not count, since no row comes after them. A quote error
+ * proves nothing: the cell can go on over the line ends that follow.
  */
 function hasNoOtherLineEnd(text: string, lineEnd: LineEnd, { delimiter, data, end }: Sample): boolean {
-  const sample = end === text.length ? text.replace(/\r?\n$/, "") : text.slice(0, end);
-  const only = Papa.parse<string[]>(sample, { delimiter, newline: lineEnd, skipEmptyLines: "greedy" });
+  let last = text.length;
+  while (text[last - 1] === "\n" || text[last - 1] === "\r") last--;
+  const only = Papa.parse<string[]>(text.slice(0, Math.min(end, last)), { delimiter, newline: lineEnd, skipEmptyLines: "greedy" });
   return only.errors.length === 0 && JSON.stringify(only.data) === JSON.stringify(data);
 }
 
