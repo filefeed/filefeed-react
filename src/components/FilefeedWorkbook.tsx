@@ -285,14 +285,17 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
 
     // Leaving the file (start over, manual entry, another sheet) ends the request.
     // So does a saved mapping that fits; when it is gone again, the file can be asked about.
+    // So does any new config after the user changed a match: with no saved mapping that fits, the file is matched
+    // again, and the reply would go to the host app without what the user chose.
     useEffect(() => {
       const running = aiInflightRef.current;
-      if (running && (hasSavedMapping || aiColumnAttemptedRef.current !== importedData)) {
+      if (!running) return;
+      if (hasSavedMapping || aiColumnAttemptedRef.current !== importedData || userEditedRef.current.size > 0) {
         aiColumnAttemptedRef.current = null;
         running.abort();
         finishAiMapping(running);
       }
-    }, [importedData, hasSavedMapping, finishAiMapping]);
+    }, [configJson, importedData, hasSavedMapping, finishAiMapping]);
 
     useEffect(() => {
       if (!aiColumnEndpoint || !importedData || !currentSheetConfig || isLoading) return;
