@@ -270,6 +270,8 @@ function refreshUniqueness(rows: DataRow[], fields: FieldConfig[], language: Lan
 export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
   let processingRunId = 0;
   let matchRunId = 0;
+  /** The fields that the columns of the open file were matched with. */
+  let matchedKeys = new Set<string>();
 
   return createStore<WorkbookStore>()((set, get) => ({
     ...initialState,
@@ -313,15 +315,19 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
 
       // Error messages are never data, however near the header is to a field.
       const errors = errorsHeader(sheetConfig, state.language);
-      const { saved, headers: unnamed, fields } = readSavedMapping(sheetConfig, data.headers.filter((h) => h !== errors));
+      const { saved, headers, fields } = readSavedMapping(sheetConfig, data.headers.filter((h) => h !== errors));
       // A saved mapping that matches nothing in this file is of no use.
       const fits = saved.length > 0;
-      // The config changed while the file is open. When the host app saves each change of the user at once,
-      // that is what the user just did, so a column with no field by now, maybe cleared by hand, stays as it is.
-      const isSameFile = data === state.importedData;
-      const headers = fits && isSameFile ? unnamed.filter((h) => state.mappingState[h] !== null) : unnamed;
-      const isComplete = fits && (headers.length === 0 || fields.length === 0);
       const savedState = fieldMappingsToMappingState(saved);
+      // The config changed with the file open, but its saved mapping is the one that is there already. A host app
+      // that saves each change of the user at once does that. A column that the user cleared must not be matched again.
+      const isEcho =
+        data === state.importedData &&
+        fields.every((f) => matchedKeys.has(f.key)) &&
+        headers.every((h) => state.mappingState[h] === null) &&
+        Object.entries(savedState).every(([h, target]) => state.mappingState[h] === target);
+      const isComplete = fits && (isEcho || headers.length === 0 || fields.length === 0);
+      matchedKeys = new Set(sheetConfig.fields.map((f) => f.key));
       const runId = ++matchRunId;
 
       set({

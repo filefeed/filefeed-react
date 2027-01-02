@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createWorkbookStore } from "./workbookStore";
-import type { CreateWorkbookConfig, FieldConfig, FieldMapping, PipelineMappings, SheetConfig } from "../types";
+import type { CreateWorkbookConfig, FieldConfig, FieldMapping, ImportedData, MappingState, PipelineMappings, SheetConfig } from "../types";
 
 const testConfig: CreateWorkbookConfig = {
   name: "Test Workbook",
@@ -331,6 +331,54 @@ describe("a saved mapping for some of the fields", () => {
       store.getState().setImportedData({ ...data });
       await settled(store);
       expect(store.getState().mappingState).toEqual({ ...cleared, Phone: "phone" });
+    });
+
+    /** Opens the file with the first config, lets `edit` be the user, and gives the store the other configs in one go. */
+    async function change(configs: CreateWorkbookConfig[], file: ImportedData, edit?: MappingState) {
+      const store = createWorkbookStore();
+      const [first, ...rest] = configs;
+      store.getState().setConfig(first);
+      store.getState().setImportedData(file);
+      await settled(store);
+      if (edit) store.getState().setMappingBatch(edit);
+      for (const next of rest) {
+        store.getState().setConfig(next);
+        store.getState().setImportedData(file);
+      }
+      await settled(store);
+      return store.getState().mappingState;
+    }
+
+    it.each<[string, FieldMapping[]]>([
+      ["some of the fields", saved(["Full Name", "name"])],
+      ["all the fields there were", saved(["Full Name", "name"], ["Email", "email"])],
+    ])("matches a column with a field that is new, with a saved mapping for %s", async (_, mappings) => {
+      const configs = [configWith(mappings, undefined, PEOPLE.slice(0, 2)), configWith(mappings)];
+      expect(await change(configs, data)).toEqual({ "Full Name": "name", Email: "email", Phone: "phone", "Phone 1": null });
+    });
+
+    it("gives the same when the saved mapping arrives after the file as when it was there before", async () => {
+      const fields = [field("phone", "Phone"), field("mobile", "Mobile")];
+      const file = { headers: ["Phone", "Phone 1"], rows: [] };
+      const late = configWith(saved(["Phone", "mobile"]), undefined, fields);
+      const expected = { Phone: "mobile", "Phone 1": "phone" };
+      expect(await change([late], file)).toEqual(expected);
+      expect(await change([configWith([], undefined, fields), late], file)).toEqual(expected);
+    });
+
+    it("starts again from the saved mapping when the host app did not save what the user changed", async () => {
+      const config = configWith(saved(["Full Name", "name"]));
+      const edit = { "Full Name": "name", Email: null, Phone: "email", "Phone 1": null };
+      const expected = { "Full Name": "name", Email: "email", Phone: "phone", "Phone 1": null };
+      expect(await change([config, { ...config, name: "Q" }], data, edit)).toEqual(expected);
+    });
+
+    it("finishes the match when the config changes more than once while it runs", async () => {
+      const wide = Array.from({ length: 100 }, (_, i) => field(`key${i}`, `Column number ${i}`));
+      const headers = ["First", ...wide.slice(1).map((f) => f.label)];
+      const config = configWith(saved(["First", "key0"]), undefined, wide);
+      const mapping = await change([config, { ...config, name: "Q" }, { ...config, name: "R" }], { headers, rows: [] });
+      expect(mapping).toEqual(Object.fromEntries(headers.map((h, i) => [h, `key${i}`])));
     });
 
     it("keeps the result of the last config when an earlier match ends late, and the options of the saved mapping", async () => {
