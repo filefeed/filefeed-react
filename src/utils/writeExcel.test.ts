@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { read } from "xlsx";
+import { SSF, read, utils, writeXLSX } from "xlsx";
 import { textXlsx } from "./writeExcel";
 import { parseExcel } from "./fileParsing";
 
@@ -57,16 +57,32 @@ describe("textXlsx", () => {
       expect([sheet.A4, sheet.C3].map((c) => [c.t, c.v])).toEqual([["z", undefined], ["z", undefined]]);
     });
 
-    it("gives the columns the format too, for the rows that the user adds below", () => {
-      const book = read(file(), { type: "array", bookFiles: true, cellStyles: true });
-      const { files } = book as unknown as { files: Record<string, { content: Uint8Array }> };
-      const xml = (path: string) => new DOMParser().parseFromString(new TextDecoder().decode(Uint8Array.from(files[path].content)), "text/xml");
-      const all = (path: string, selector: string, name: string) => [...xml(path).querySelectorAll(selector)].map((e) => e.getAttribute(name));
-      const columns = all("xl/worksheets/sheet1.xml", "cols > col", "style");
-      // 49 is the number that Excel has for the format Text, and a column with no style is General.
+    /** The number of the format of each column: 49 is Text in Excel, 0 is General, which a column with no style has. */
+    const columnFormats = (bytes: ArrayBuffer) => {
+      const { files } = read(bytes, { type: "array", bookFiles: true }) as unknown as { files: Record<string, { content: Uint8Array }> };
+      const all = (path: string, selector: string, name: string) => {
+        const xml = new TextDecoder().decode(Uint8Array.from(files[path].content));
+        return [...new DOMParser().parseFromString(xml, "text/xml").querySelectorAll(selector)].map((e) => e.getAttribute(name));
+      };
       const formats = all("xl/styles.xml", "cellXfs > xf", "numFmtId");
-      expect(columns.map((style) => formats[Number(style)])).toEqual(["49", "0", "49"]);
-      expect(book.Sheets.People["!cols"]!.map((c) => c.wch)).toEqual([12, 12, 12]);
+      return all("xl/worksheets/sheet1.xml", "cols > col", "style").map((style) => formats[Number(style)]);
+    };
+
+    it("gives the columns the format too, for the rows that the user adds below", () => {
+      expect(columnFormats(file())).toEqual(["49", "0", "49"]);
+      expect(read(file(), { type: "array", cellStyles: true }).Sheets.People["!cols"]!.map((c) => c.wch)).toEqual([12, 12, 12]);
+    });
+
+    it("gives them the format also after a file of LibreOffice, which has General under a second number", async () => {
+      const template = () => textXlsx([["Sum", "ID"]], "People", new Set(["ID"]));
+      const book = { ...utils.book_new(), SSF: { 0: "General", 164: "General" } };
+      utils.book_append_sheet(book, utils.aoa_to_sheet([["Sum"], [1]]), "People");
+      await parseExcel(new File([writeXLSX(book, { type: "array" })], "libre.xlsx"));
+      expect(SSF.get_table()[164]).toBe("General");
+      const bytes = template();
+      expect(columnFormats(bytes)).toEqual(["0", "49"]);
+      const { A1, B1 } = read(bytes, { type: "array", cellNF: true }).Sheets.People;
+      expect([A1.z, B1.z]).toEqual(["General", "@"]);
     });
 
     it("keeps every value, and has no row more", async () => {
