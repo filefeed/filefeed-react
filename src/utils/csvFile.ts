@@ -48,7 +48,32 @@ export function toCsv(rows: unknown[][]): string {
 
 export function downloadCsv(rows: unknown[][], fileName: string): void {
   // Excel reads accents right only after a byte order mark.
-  const url = URL.createObjectURL(new Blob(["\uFEFF", toCsv(rows)], { type: "text/csv;charset=utf-8" }));
+  saveFile(new Blob(["\uFEFF", toCsv(rows)], { type: "text/csv;charset=utf-8" }), fileName);
+}
+
+const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/**
+ * Gives the user an empty file with the columns of the sheet. An Excel file and
+ * not a CSV: Excel splits a CSV by the list separator of the computer, so where
+ * that is a semicolon every header of a file with commas ends up in cell A1.
+ */
+export async function downloadTemplate(sheet: SheetConfig, fileName: string): Promise<void> {
+  const headers = fileColumns(sheet).map((c) => c.header);
+  let bytes: ArrayBuffer;
+  try {
+    const { headerRowXlsx } = await import("./writeExcel");
+    bytes = headerRowXlsx(headers, sheet.name || sheet.slug);
+  } catch {
+    // The writer is loaded on the click. When that fails, a CSV is better than a click that does nothing.
+    downloadCsv([headers], `${fileName.replace(/\.xlsx$/i, "")}.csv`);
+    return;
+  }
+  saveFile(new Blob([bytes], { type: XLSX_TYPE }), fileName);
+}
+
+function saveFile(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
   // Never added to the page, so that a router of the host does not see the click.
   const link = document.createElement("a");
   link.href = url;

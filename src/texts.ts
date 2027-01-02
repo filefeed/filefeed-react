@@ -76,8 +76,8 @@ const catalogue = {
   dropChoose: text("Choose file"),
   dropManual: text("Enter manually"),
   dropTemplate: text("Download a template"),
-  /** `slug` is the slug of the sheet. */
-  templateFileName: text<{ slug: string }>("{slug}-template.csv"),
+  /** `slug` is the slug of the sheet. The file is an Excel file, so the name ends in ".xlsx". */
+  templateFileName: text<{ slug: string }>("{slug}-template.xlsx"),
 
   // ── Rows typed by hand ──
   manualLabel: text("Manual entry"),

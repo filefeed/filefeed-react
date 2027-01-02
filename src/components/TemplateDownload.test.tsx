@@ -1,11 +1,12 @@
 import React, { useEffect } from "react";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import * as XLSX from "xlsx";
 import FilefeedWorkbook from "./FilefeedWorkbook";
 import { FilefeedSheet } from "./FilefeedSheet";
 import { FilefeedProvider } from "../provider/FilefeedProvider";
 import { useFilefeed } from "../hooks/useFilefeed";
-import { parseCSV } from "../utils/fileParsing";
+import { parseExcel } from "../utils/fileParsing";
 import type { FieldConfig, FieldMapping, FilefeedEvents, ProcessingOptions } from "../types";
 
 const FIELDS: FieldConfig[] = [
@@ -13,13 +14,25 @@ const FIELDS: FieldConfig[] = [
   { key: "city", label: "Città", type: "string" },
   { key: "code", label: 'The "code"', type: "string" },
 ];
-const ROW = "Rossi,Roma,7";
+const ROW = ["Rossi", "Roma", 7];
 const RESULT = { last: "Rossi", city: "Roma", code: "7" };
+
+const writer = vi.hoisted(() => ({ fails: false }));
+vi.mock("../utils/writeExcel", async (load) => {
+  const { headerRowXlsx } = await load<typeof import("../utils/writeExcel")>();
+  return {
+    headerRowXlsx: (...args: Parameters<typeof headerRowXlsx>) => {
+      if (writer.fails) throw new Error("The chunk did not load");
+      return headerRowXlsx(...args);
+    },
+  };
+});
 
 const downloads: { blob: Blob; name: string; attached: boolean }[] = [];
 const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
 beforeEach(() => {
   downloads.length = 0;
+  writer.fails = false;
   const blobs = new Map<string, Blob>();
   // jsdom has neither of the two.
   URL.createObjectURL = (blob: Blob) => {
@@ -57,14 +70,25 @@ const sheet = (processing?: ProcessingOptions) => <FilefeedProvider><Opened proc
 
 const link = () => screen.queryByRole("button", { name: "Download a template" });
 
-function download() {
+async function download() {
   fireEvent.click(link()!);
-  expect(downloads).toHaveLength(1);
+  await waitFor(() => expect(downloads).toHaveLength(1));
   return downloads[0];
 }
 
-/** The bytes of the downloaded file with one more row, as a user would save them. */
-const filled = (blob: Blob, row = ROW) => new File([blob, `\r\n${row}\r\n`], "filled.csv");
+const bytesOf = (blob: Blob) =>
+  new Promise<Uint8Array>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.readAsArrayBuffer(blob);
+  });
+
+/** The downloaded file with one more row, as a user would save it. */
+async function filled(blob: Blob, row: unknown[] = ROW) {
+  const book = XLSX.read(await bytesOf(blob), { type: "array" });
+  XLSX.utils.sheet_add_aoa(book.Sheets[book.SheetNames[0]], [row], { origin: -1 });
+  return new File([XLSX.write(book, { type: "array", bookType: "xlsx" })], "filled.xlsx");
+}
 
 describe.each([["FilefeedWorkbook", workbook], ["FilefeedSheet", sheet]])("the template link of %s", (_, importer) => {
   it("is there by default", async () => {
@@ -90,30 +114,39 @@ describe.each([["FilefeedWorkbook", workbook], ["FilefeedSheet", sheet]])("the t
 });
 
 describe("the template file", () => {
-  it("is a CSV with the labels in order, and starts with a byte order mark", async () => {
+  it("is an Excel file with one text cell for each label, in order", async () => {
     render(workbook());
-    const { blob, name, attached } = download();
-    expect(name).toBe("people-template.csv");
+    const { blob, name, attached } = await download();
+    expect(name).toBe("people-template.xlsx");
+    expect(blob.type).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     expect(attached).toBe(false);
-    const reader = new FileReader();
-    const bytes = await new Promise<Uint8Array>((resolve) => {
-      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
-      reader.readAsArrayBuffer(blob);
-    });
-    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
-    expect(new TextDecoder().decode(bytes)).toBe('"Last, maiden","Città","The ""code"""');
+    const book = XLSX.read(await bytesOf(blob), { type: "array" });
+    expect(book.SheetNames).toEqual(["People"]);
+    const { A1, B1, C1, ...rest } = book.Sheets.People;
+    expect([A1, B1, C1].map((c) => [c.t, c.v])).toEqual(FIELDS.map((f) => ["s", f.label]));
+    expect(rest["!ref"]).toBe("A1:C1");
   });
 
   it("is named after the slug of the sheet", async () => {
     render(sheet());
     await screen.findByText("Drop your file here");
-    expect(download().name).toBe("staff-template.csv");
+    expect((await download()).name).toBe("staff-template.xlsx");
   });
 
   it("is read back with the labels as headers", async () => {
     render(workbook());
-    const { blob } = download();
-    expect((await parseCSV(filled(blob))).headers).toEqual(FIELDS.map((f) => f.label));
+    const { blob } = await download();
+    expect((await parseExcel(await filled(blob))).headers).toEqual(FIELDS.map((f) => f.label));
+  });
+
+  it("is a CSV when the writer of Excel files does not load", async () => {
+    writer.fails = true;
+    render(workbook());
+    const { blob, name } = await download();
+    expect(name).toBe("people-template.csv");
+    const bytes = await bytesOf(blob);
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(new TextDecoder().decode(bytes)).toBe('"Last, maiden","Città","The ""code"""');
   });
 });
 
@@ -125,8 +158,9 @@ describe("a template that comes back with a row", () => {
     const onWorkbookComplete = vi.fn();
     const onDataImported = vi.fn();
     render(workbook(undefined, mapping, { onWorkbookComplete, onDataImported }, fields));
-    const { blob } = download();
-    fireEvent.drop(screen.getByLabelText("File drop zone"), { dataTransfer: { files: [filled(blob, row)] } });
+    const { blob } = await download();
+    const files = [await filled(blob, row)];
+    fireEvent.drop(screen.getByLabelText("File drop zone"), { dataTransfer: { files } });
     const next = (name: RegExp) =>
       waitFor(() => {
         const b = screen.getByRole("button", { name }) as HTMLButtonElement;
@@ -153,7 +187,7 @@ describe("a template that comes back with a row", () => {
       { key: "work", label: "Email", type: "string" },
       { key: "home", label: "Email", type: "string" },
     ];
-    expect(await roundTrip(undefined, fields, "w@x.com,h@x.com")).toEqual({
+    expect(await roundTrip(undefined, fields, ["w@x.com", "h@x.com"])).toEqual({
       headers: ["Email", "home"],
       row: { work: "w@x.com", home: "h@x.com" },
     });
@@ -164,7 +198,7 @@ describe("a template that comes back with a row", () => {
       { key: "login", label: "Login", type: "string" },
       { key: "email", label: "Email", type: "string" },
     ];
-    expect(await roundTrip(saved(["Mail", "email"], ["Mail", "login"]), fields, "a@x.com")).toEqual({
+    expect(await roundTrip(saved(["Mail", "email"], ["Mail", "login"]), fields, ["a@x.com"])).toEqual({
       headers: ["Mail"],
       row: { login: "a@x.com", email: "a@x.com" },
     });
