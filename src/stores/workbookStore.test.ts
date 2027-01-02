@@ -415,6 +415,11 @@ describe("a saved mapping for some of the fields", () => {
         expect(await change([noSaved, some], data, NOTHING)).toEqual({ ...NOTHING, "Full Name": "name" });
       });
 
+      it("matches the file with the fields of another sheet", async () => {
+        const other: CreateWorkbookConfig = { name: "P", sheets: [{ name: "Q", slug: "q", fields: PEOPLE.slice(1) }] };
+        expect(await change([some, other], data, NOTHING)).toMatchObject({ Email: "email", Phone: "phone" });
+      });
+
       it("matches again after another change, and in the next file", async () => {
         const store = createWorkbookStore();
         store.getState().setConfig(some);

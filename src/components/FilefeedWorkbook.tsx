@@ -284,7 +284,7 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     );
 
     // Leaving the file (start over, manual entry, another sheet) ends the request.
-    // So does a saved mapping that fits; without it, the file is asked about again.
+    // So does a saved mapping that fits; when it is gone again, the file can be asked about.
     useEffect(() => {
       const running = aiInflightRef.current;
       if (running && (hasSavedMapping || aiColumnAttemptedRef.current !== importedData)) {
@@ -297,9 +297,10 @@ const FilefeedWorkbookInner = forwardRef<FilefeedWorkbookRef, InnerProps>(
     useEffect(() => {
       if (!aiColumnEndpoint || !importedData || !currentSheetConfig || isLoading) return;
       if (aiColumnAttemptedRef.current === importedData) return;
+      // A host that saves each change can give no saved mapping for a moment, or an empty one after the last column
+      // is cleared. The reply would then bring back what the user cleared.
+      if (userEditedRef.current.size > 0) return;
       aiColumnAttemptedRef.current = importedData;
-      // The user cleared every column, so the saved mapping is empty. That is no wish for other matches.
-      if (store.getState().mappingCleared) return;
 
       // A new import supersedes any request still running for the old one.
       if (aiInflightRef.current) {

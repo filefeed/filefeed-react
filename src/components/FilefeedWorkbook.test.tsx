@@ -446,6 +446,23 @@ describe("FilefeedWorkbook", () => {
         expect(await submitted(onWorkbookComplete)).toEqual([{ name: "1", phone: null }]);
       });
 
+      it.each<[string, FieldMapping[] | undefined, number]>([
+        ["came while the request ran", undefined, 1],
+        ["was there before the file", SAVED, 0],
+      ])("does not ask after a change of the user when a saved mapping that %s is gone", async (_, first, requests) => {
+        const { fetchMock, states, onMappingChanged, events } = await startRequest();
+        const { rerender } = setup(events, withSaved(first));
+        drop(CSV);
+        await user().click(await screen.findByLabelText("Clear mapping for Phone 1"));
+        rerender(<FilefeedWorkbook config={withSaved([...SAVED])} events={events} />);
+        rerender(<FilefeedWorkbook config={withSaved()} events={events} />);
+        await screen.findByText(/^Mapped/);
+        await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+        expect(fetchMock).toHaveBeenCalledTimes(requests);
+        expect(states).toEqual(requests ? [true, false] : []);
+        expect(onMappingChanged).toHaveBeenCalledTimes(1);
+      });
+
       it("asks again when the saved mapping is gone and the user changed nothing", async () => {
         const { fetchMock, onWorkbookComplete, events, answer } = await startRequest();
         const { rerender } = setup(events, withSaved());

@@ -31,7 +31,8 @@ export interface CreateWorkbookConfig {
    * Falls back silently to the local mapping if unset or if the request fails.
    * Columns the user mapped by hand while waiting are never overridden, and the
    * request is skipped when the sheet has saved `pipelineMappings`. When they
-   * arrive while the request is in flight, the request ends.
+   * arrive while the request is in flight, the request ends. No request starts
+   * after the user changed a match in the open file.
    */
   aiColumnSuggestEndpoint?: string;
   /** @deprecated Has no effect. */
