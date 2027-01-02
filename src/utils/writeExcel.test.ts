@@ -28,6 +28,11 @@ describe("textXlsx", () => {
     expect(() => textXlsx([["a".repeat(32_768)]], "People")).toThrow();
   });
 
+  it("packs the file", () => {
+    const rows = Array.from({ length: 1000 }, (_, i) => [`Row number ${i}`, "The same text in every row"]);
+    expect(textXlsx(rows, "People").byteLength).toBeLessThan(60_000);
+  });
+
   it("takes the widths of the columns from the headers, also below empty rows", () => {
     const book = read(textXlsx([[], ["Name", "a".repeat(20), "b".repeat(90)], ["x".repeat(30), "", ""]], "P"), { type: "array", cellStyles: true });
     expect(book.Sheets.P["!cols"]!.map((c) => c.wch)).toEqual([12, 22, 40]);
