@@ -1,6 +1,7 @@
 import Papa from "papaparse";
 import type { ParseLocalConfig, Parser, ParseResult } from "papaparse";
 import type { ImportedData, MetadataRowInfo } from "../types";
+import { nameIdentity } from "./dataProcessing";
 import { decodeText } from "./decodeText";
 import { isEmptyCell, previewOf } from "./filePreview";
 import type { SheetPreview } from "./filePreview";
@@ -16,6 +17,8 @@ export interface ParseOptions {
   headerRow?: number;
   /** Header of the column with error messages. It reads like instructions, so the metadata row is found without it. */
   errorsHeader?: string;
+  /** The names that columns are known by. They decide between two delimiters that split the rows equally well. */
+  columnNames?: readonly string[];
   /** The texts of the error messages and of the names for columns without a header. Default English. */
   language?: Language;
 }
@@ -173,14 +176,22 @@ function brokenCellOwner(text: string, end: number, delimiter: string): string |
 }
 
 /**
- * The delimiter that splits the most rows into the same number of columns. One
- * that breaks a quoted cell is passed over. But when the delimiter of that cell
+ * The delimiter that splits the most rows into the same number of columns. When
+ * two split as many, the one with more of `columnNames` in its header wins, and
+ * then the one with more columns: in `Name,Tags (a; b; c)` above `Ann,x; y; z`
+ * only the names tell that the comma is right. The header is the first row with
+ * that number of columns, so a title above it does not count. It does not depend
+ * on the header row that the user chooses, or the file could be split in another
+ * way than the user saw when choosing.
+ *
+ * A delimiter that breaks a quoted cell is passed over. But when the delimiter of that cell
  * splits less than half as many rows, it was no cell: in a file with tabs, the
  * names `Width, "` and `Height, "` side by side look like one. Papa Parse's own
  * guess counts a trailing blank line, and so misses the delimiter of small
  * two-column files.
  */
-export function detectDelimiter(text: string): string {
+export function detectDelimiter(text: string, columnNames: readonly string[] = []): string {
+  const known = new Set(columnNames.map(nameIdentity).filter(Boolean));
   const found = DELIMITERS.map((delimiter) => {
     const { data, meta } = Papa.parse<string[]>(text, { delimiter, preview: 25, skipEmptyLines: "greedy" });
     const counts = new Map<number, number>();
@@ -190,8 +201,10 @@ export function detectDelimiter(text: string): string {
       const share = count / data.length;
       if (share > best.share || (share === best.share && width > best.width)) best = { share, width };
     }
-    return { delimiter, ...best, end: meta.cursor };
-  }).sort((a, b) => b.share - a.share || b.width - a.width);
+    const header = data.find((row) => row.length === best.width) ?? [];
+    const names = header.filter((cell) => known.has(nameIdentity(cell))).length;
+    return { delimiter, ...best, names, end: meta.cursor };
+  }).sort((a, b) => b.share - a.share || b.names - a.names || b.width - a.width);
 
   const good = found.find(({ delimiter, share, end }) => {
     if (share === 0) return false;
@@ -214,7 +227,7 @@ function findQuoteError({ data, errors }: ParseResult<string[]>) {
 }
 
 /** Parses in slices and hands control back between them, so the page stays responsive. */
-function parseCsvText(text: string, { say }: Language): Promise<unknown[][]> {
+function parseCsvText(text: string, { say }: Language, columnNames?: readonly string[]): Promise<unknown[][]> {
   // Papa Parse guesses the line end from the first 1 MB. A CR at the end of it, without its LF, can make the guess CR.
   const cutsLineEnd = text.startsWith("\r\n", CSV_CHUNK_CHARS - 1);
   const chunkSize = cutsLineEnd ? CSV_CHUNK_CHARS - 1 : CSV_CHUNK_CHARS;
@@ -223,7 +236,7 @@ function parseCsvText(text: string, { say }: Language): Promise<unknown[][]> {
     let failed = false;
     const config = {
       header: false,
-      delimiter: detectDelimiter(cutsLineEnd ? text.slice(0, chunkSize) : text),
+      delimiter: detectDelimiter(cutsLineEnd ? text.slice(0, chunkSize) : text, columnNames),
       skipEmptyLines: false,
       chunkSize,
       chunk: (result: ParseResult<string[]>, parser: Parser) => {
@@ -255,9 +268,9 @@ interface RawTable {
   previews: (skipped: ReadonlySet<number>) => SheetPreview[];
 }
 
-async function readCsvTable(file: File, language: Language): Promise<RawTable> {
+async function readCsvTable(file: File, language: Language, columnNames?: readonly string[]): Promise<RawTable> {
   const text = await decodeText(new Uint8Array(await readFile(file, language)));
-  const grid = await parseCsvText(text, language);
+  const grid = await parseCsvText(text, language, columnNames);
   return { type: "csv", grid, previews: (skipped) => [previewOf(grid.length, (i) => grid[i], skipped)] };
 }
 
@@ -281,7 +294,12 @@ const toImportedData = (file: File, table: RawTable, maxRows?: number, options?:
   );
 
 export const parseCSV = async (file: File, maxRows?: number, options?: ParseOptions): Promise<ImportedData> =>
-  toImportedData(file, await readCsvTable(file, options?.language ?? ENGLISH), maxRows, options);
+  toImportedData(
+    file,
+    await readCsvTable(file, options?.language ?? ENGLISH, options?.columnNames),
+    maxRows,
+    options
+  );
 
 export const parseExcel = async (file: File, maxRows?: number, options?: ParseOptions): Promise<ImportedData> =>
   toImportedData(
@@ -309,7 +327,9 @@ export async function readNewFile(
   options?: ParseOptions
 ): Promise<FirstRead> {
   const language = options?.language ?? ENGLISH;
-  const table = isCSV ? await readCsvTable(file, language) : await readExcelTable(file, language);
+  const table = isCSV
+    ? await readCsvTable(file, language, options?.columnNames)
+    : await readExcelTable(file, language);
   const found = { sheets: table.previews(new Set(options?.skipRows ?? [])), sheetName: table.sheetName };
   try {
     return { ...found, data: toImportedData(file, table, maxRows, options) };

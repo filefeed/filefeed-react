@@ -81,6 +81,44 @@ describe("parseCSV", () => {
     expect(detectDelimiter(text)).toBe(d);
   });
 
+  describe("when two delimiters split the rows equally well", () => {
+    const TAGS = "Name,Tags (a; b; c)\nAnn,x; y; z\n";
+    const PIPES = "Name,Yes|No|Maybe\nAnn,a|b|c\n";
+
+    it.each([
+      ["semicolons", TAGS, "Tags (a; b; c)", "x; y; z"],
+      ["pipes", PIPES, "Yes|No|Maybe", "a|b|c"],
+    ])("does not split text with %s when the header fits the names of the columns", async (_, text, header, value) => {
+      const r = await csv(text, undefined, { columnNames: ["Name", header] });
+      expect(r.headers).toEqual(["Name", header]);
+      expect(r.rows).toEqual([{ Name: "Ann", [header]: value }]);
+    });
+
+    it.each([
+      ["no names", undefined],
+      ["names that no header cell fits", ["Email", "Phone", "", "#"]],
+    ])("takes the one with more columns with %s", async (_, columnNames) => {
+      expect((await csv(TAGS, undefined, { columnNames })).headers).toEqual(["Name,Tags (a", "b", "c)"]);
+      expect((await csv(PIPES, undefined, { columnNames })).headers).toEqual(["Name,Yes", "No", "Maybe"]);
+    });
+
+    it.each([
+      [",", "one name that fits, in other letters", TAGS, ["NAME", "Email"]],
+      [",", "a title above the header", `Staff list\n${TAGS}`, ["Name"]],
+      [";", "as many names on both sides", "Name,City;Email;Phone\nAnn,Oslo;x;1\n", ["Name", "Email"]],
+      [";", "decimal commas and as many columns", "Item;Price, EUR\nPipe;1,50\n", ["Item", "Price, EUR"]],
+      [";", "a name in a row that is not the header", "Nr;Naam;Keuze, alle\n1;Ann;post, phone\n", ["Email", "Phone"]],
+      [";", "an empty cell in the header", "Nr;;x, \n1;2;a, b\n", ["", " "]],
+    ])("takes %j with %s", (d, _, text, names) => {
+      expect(detectDelimiter(text, names)).toBe(d);
+    });
+
+    it("does not let the names win over a better split or a quoted cell", () => {
+      expect(detectDelimiter("Name,a;b\n1;2\n3;4\n", ["Name"])).toBe(";");
+      expect(detectDelimiter('Id,"Name; Email; Phone"\n1,"x; y; z"\n', ["Email"])).toBe(",");
+    });
+  });
+
   describe.each([[";"], ["\t"], ["|"]])("with %j as the delimiter", (d) => {
     it.each([
       ["commas", "x, y, z"],

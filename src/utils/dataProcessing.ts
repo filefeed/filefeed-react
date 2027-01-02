@@ -6,6 +6,7 @@ import {
   DataRow,
   FieldMapping,
   PipelineMappings,
+  SheetConfig,
   TransformRegistry,
   ValidationRegistry,
   ValidationCode,
@@ -634,6 +635,12 @@ export const namesOf = (field: FieldConfig): string[] => {
  * FirstName. A name with no letter or digit, such as "#", stands for itself.
  */
 export const nameIdentity = (name: string): string => normalizeName(name) || name.trim().toLowerCase();
+
+/** Every name that a column of this sheet can have in a file: the names of the fields and the sources of the saved mapping. */
+export const columnNamesOf = ({ fields, pipelineMappings }: SheetConfig): string[] => [
+  ...fields.flatMap(namesOf),
+  ...(pipelineMappings?.fieldMappings ?? []).map((m) => m.source ?? ""),
+];
 
 interface HeaderCandidates {
   header: string;
