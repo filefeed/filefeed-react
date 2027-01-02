@@ -53,6 +53,17 @@ describe("parseCSV", () => {
     expect(r.rows).toEqual([{ Name: "Ann", [header]: value }]);
   });
 
+  // The commas without quotes split every row as evenly as the real delimiter does.
+  it.each([
+    ["a comma in a name", "|", 'Last, First|Address\nSmith, Ann|"1 Main St, Boston, MA"\nJones, Bob|"2 Elm St, Austin, TX"\n'],
+    ["decimal commas", ";", 'Price, EUR;Item\n1,50;"Pipe 3/4"", steel"\n2,75;"Pipe 1/2"", brass"\n'],
+    ["decimal commas in two columns", ";", 'Länge, mm;Breite, mm;Text\n1,5;2,5;"Schraube, M8"\n1,7;2,8;"Mutter, M8"\n'],
+    ["a title with a comma", ";", 'Report, 2024\n"Amount";"Customer"\n1,50;"Smith, Ann"\n2,75;"Jones, Bob"\n'],
+    ["a quote mark as the unit in a header", "\t", 'No\tSize, "\tName\n1\t5"\tSmith, Ann\n2\t6"\tJones, Bob\n'],
+  ])("keeps the real delimiter with %s", (_, d, text) => {
+    expect(detectDelimiter(text)).toBe(d);
+  });
+
   it.each([
     [",", "another delimiter", 'Name, "Tags (a; b; c)"\nAnn, "x; y; z"\n'],
     ["|", "another delimiter next to the quotes", 'Name| "Tags;"\nAnn| ";x;y;"\n'],
