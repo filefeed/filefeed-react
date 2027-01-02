@@ -19,8 +19,11 @@ describe("textXlsx", () => {
   });
 
   it("writes a line break of Windows as the one that Excel has", () => {
-    const sheet = read(textXlsx([["one\r\ntwo\nthree"]], "People"), { type: "array" }).Sheets.People;
-    expect(sheet.A1.v).toBe("one\ntwo\nthree");
+    const book = read(textXlsx([["one\r\ntwo\nthree"]], "People"), { type: "array", bookFiles: true });
+    expect(book.Sheets.People.A1.v).toBe("one\ntwo\nthree");
+    // The reader hides a CR. A program that does not know the mark for one would show "_x000d_".
+    const { files } = book as unknown as { files: Record<string, { content: Uint8Array }> };
+    expect(new TextDecoder().decode(Uint8Array.from(files["xl/sharedStrings.xml"].content))).toContain(">one\ntwo\nthree</t>");
   });
 
   it("does not write a cell with more text than Excel takes", () => {
