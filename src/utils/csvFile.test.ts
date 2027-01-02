@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { read, utils } from "xlsx";
 import { downloadTable, fileColumns, toCsv } from "./csvFile";
 import { EXCEL } from "../constants";
 import { parseCSV } from "./fileParsing";
@@ -130,6 +131,40 @@ describe("downloadTable", () => {
     const long = "a".repeat(32_768);
     expect(await nameOf([["Name"], [long]])).toBe("people-errors.csv");
     expect(saved[0].blob.size).toBeGreaterThan(long.length);
+  });
+
+  describe("the format Text, which keeps the zeros of `00051`", () => {
+    const typed = (key: string, type: FieldConfig["type"]): FieldConfig => ({ ...field(key, key), type });
+    const textColumnsOf = async (rows: (string | null)[][], config: SheetConfig) => {
+      await downloadTable(rows, config, "people.xlsx");
+      const bytes = await new Promise<ArrayBuffer>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.readAsArrayBuffer(saved[0].blob);
+      });
+      const cells = read(bytes, { type: "array", cellNF: true, sheetStubs: true }).Sheets.People;
+      return rows[0].filter((_, c) => cells[utils.encode_cell({ r: rows.length - 1, c })]?.z === "@");
+    };
+
+    it("is on the columns with text, and not where Excel has to read a number, a date or a yes or no", async () => {
+      const types = ["string", "number", "email", "date", "boolean", "phone", "enum"] as const;
+      const config = sheet(types.map((type) => typed(type, type)));
+      const names = [...types, "Errors"];
+      expect(await textColumnsOf([names, names.map(() => null)], config)).toEqual(["string", "email", "phone", "enum"]);
+    });
+
+    it("finds a column by its header in the file, also when other columns are left out", async () => {
+      const config = sheet([typed("sum", "number"), typed("id", "string"), typed("zip", "string")], [["Postcode", "zip"]]);
+      expect(await textColumnsOf([["Postcode", "sum", "Errors"], ["00042", "x", "No"]], config)).toEqual(["Postcode"]);
+    });
+
+    it("is not on a column that also fills a number or a date", async () => {
+      const config = sheet(
+        [typed("id", "string"), typed("sum", "number"), typed("a", "string"), typed("b", "email")],
+        [["Both", "id"], ["Both", "sum"], ["Texts", "a"], ["Texts", "b"]]
+      );
+      expect(await textColumnsOf([["Both", "Texts"], ["1", "2"]], config)).toEqual(["Texts"]);
+    });
   });
 
   it.each(["rows.csv", "rows.XLSX", "rows"])("gives the file the extension of its content when the name is %j", async (fileName) => {
