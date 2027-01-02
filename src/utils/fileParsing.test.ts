@@ -53,13 +53,23 @@ describe("parseCSV", () => {
     expect(r.rows).toEqual([{ Name: "Ann", [header]: value }]);
   });
 
-  // The commas without quotes split every row as evenly as the real delimiter does.
+  it("looks at a quoted cell whose line breaks go past the rows that are counted", () => {
+    const text = `Name,"Tags (a; b)"\n${'Ann,"x; y"\n'.repeat(20)}Bob,"${"u; v\n".repeat(20)}"\n`;
+    expect(detectDelimiter(text)).toBe(",");
+  });
+
+  // All of these are read right when no quote is looked at. A rule about quotes must not change that.
   it.each([
     ["a comma in a name", "|", 'Last, First|Address\nSmith, Ann|"1 Main St, Boston, MA"\nJones, Bob|"2 Elm St, Austin, TX"\n'],
     ["decimal commas", ";", 'Price, EUR;Item\n1,50;"Pipe 3/4"", steel"\n2,75;"Pipe 1/2"", brass"\n'],
     ["decimal commas in two columns", ";", 'Länge, mm;Breite, mm;Text\n1,5;2,5;"Schraube, M8"\n1,7;2,8;"Mutter, M8"\n'],
     ["a title with a comma", ";", 'Report, 2024\n"Amount";"Customer"\n1,50;"Smith, Ann"\n2,75;"Jones, Bob"\n'],
     ["a quote mark as the unit in a header", "\t", 'No\tSize, "\tName\n1\t5"\tSmith, Ann\n2\t6"\tJones, Bob\n'],
+    ["a quote mark at the end of the header", "\t", 'No\tSize, "\n1\t5"\n2\t6"\n'],
+    ["the same and a comma in every row", ";", 'No;Name;Size, "\n1;Smith, Ann;5"\n2;Jones, Bob;6"\n'],
+    ["the same and one row", ";", 'No;Name;Size, "\n1;Smith, Ann;5"\n'],
+    ["a quote mark as the unit in two headers", "\t", 'No\tWidth, "\tHeight, "\n1\t5\t6\n2\t7\t8\n'],
+    ["quote marks in text without quotes around it", "\t", 'Id\tText\n1\tThe film "Jaws," 1975\n2\tPipe 6"\n'],
   ])("keeps the real delimiter with %s", (_, d, text) => {
     expect(detectDelimiter(text)).toBe(d);
   });

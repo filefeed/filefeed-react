@@ -140,41 +140,45 @@ function cellEdge(char: string | undefined): string | null {
 }
 
 /**
- * Whether splitting by this delimiter breaks a quoted cell: one that stands
- * next to another delimiter and has this one inside. The quotes of a cell have
- * the same delimiter on both sides, or the start or end of the row, so the
- * quote in `Width 5"` belongs to no cell. Papa Parse does not take a quote
- * after a space for the start of a cell, but here it must count as one, or the
- * quote that closes that cell could be taken for the start of the next.
+ * The delimiter of a quoted cell that splitting by `delimiter` would break, or
+ * undefined when there is none. It looks at the cells that start before `end`,
+ * and only a cell on one line counts. When a quote belongs to no cell, as in
+ * `Width 5"`, the file does not use quotes the usual way, so they prove nothing
+ * and the answer is undefined too.
+ *
+ * Papa Parse does not take a quote after a space for the start of a cell, but
+ * here it must count as one, or the quote that closes that cell could be taken
+ * for the start of the next.
  */
-function breaksQuotedCell(rows: string, delimiter: string): boolean {
-  let next: number;
-  for (let open = rows.indexOf('"'); open >= 0; open = rows.indexOf('"', next)) {
-    next = open + 1;
+function brokenCellOwner(text: string, end: number, delimiter: string): string | undefined {
+  let owner: string | undefined;
+  let close: number;
+  for (let open = text.indexOf('"'); open >= 0 && open < end; open = text.indexOf('"', close + 1)) {
+    close = text.indexOf('"', open + 1);
+    while (close >= 0 && text[close + 1] === '"') close = text.indexOf('"', close + 2);
+    if (close < 0) return undefined;
     let before = open - 1;
-    while (rows[before] === " ") before--;
-    const left = cellEdge(rows[before]);
-    if (left === null) continue;
-
-    let close = rows.indexOf('"', next);
-    while (close >= 0 && rows[close + 1] === '"') close = rows.indexOf('"', close + 2);
-    if (close < 0) return false;
+    while (text[before] === " ") before--;
     let after = close + 1;
-    while (rows[after] === " ") after++;
-    const right = cellEdge(rows[after]);
-    if (right === null || (left && right && left !== right)) continue;
+    while (text[after] === " ") after++;
+    const left = cellEdge(text[before]);
+    const right = cellEdge(text[after]);
+    if (left === null || right === null || (left && right && left !== right)) return undefined;
 
     const own = left || right;
-    if (own && own !== delimiter && rows.slice(open, close).includes(delimiter)) return true;
-    next = close + 1;
+    const cell = text.slice(open, close);
+    if (own && own !== delimiter && cell.includes(delimiter) && !/[\r\n]/.test(cell)) owner ??= own;
   }
-  return false;
+  return owner;
 }
 
 /**
- * The delimiter that splits the most rows into the same number of columns and
- * breaks no quoted cell in them. Papa Parse's own guess counts a trailing blank
- * line, and so misses the delimiter of small two-column files.
+ * The delimiter that splits the most rows into the same number of columns. One
+ * that breaks a quoted cell is passed over. But when the delimiter of that cell
+ * splits less than half as many rows, it was no cell: in a file with tabs, the
+ * names `Width, "` and `Height, "` side by side look like one. Papa Parse's own
+ * guess counts a trailing blank line, and so misses the delimiter of small
+ * two-column files.
  */
 export function detectDelimiter(text: string): string {
   const found = DELIMITERS.map((delimiter) => {
@@ -186,9 +190,14 @@ export function detectDelimiter(text: string): string {
       const share = count / data.length;
       if (share > best.share || (share === best.share && width > best.width)) best = { share, width };
     }
-    return { delimiter, ...best, rows: text.slice(0, meta.cursor) };
+    return { delimiter, ...best, end: meta.cursor };
   }).sort((a, b) => b.share - a.share || b.width - a.width);
-  const good = found.find(({ share, rows, delimiter }) => share > 0 && !breaksQuotedCell(rows, delimiter));
+
+  const good = found.find(({ delimiter, share, end }) => {
+    if (share === 0) return false;
+    const owner = brokenCellOwner(text, end, delimiter);
+    return !owner || found.some((other) => other.delimiter === owner && other.share < share / 2);
+  });
   return (good ?? found[0]).delimiter;
 }
 
