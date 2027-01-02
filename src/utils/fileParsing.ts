@@ -190,11 +190,13 @@ interface Sample {
 }
 
 /**
- * Whether the rows are the same when only this line end ends one. A quote error
- * proves nothing: the cell can go on over the line ends that follow.
+ * Whether the rows are the same when only this line end ends one. The last one
+ * of the file does not count, since no row comes after it. A quote error proves
+ * nothing: the cell can go on over the line ends that follow.
  */
 function hasNoOtherLineEnd(text: string, lineEnd: LineEnd, { delimiter, data, end }: Sample): boolean {
-  const only = Papa.parse<string[]>(text.slice(0, end), { delimiter, newline: lineEnd, skipEmptyLines: "greedy" });
+  const sample = end === text.length ? text.replace(/\r?\n$/, "") : text.slice(0, end);
+  const only = Papa.parse<string[]>(sample, { delimiter, newline: lineEnd, skipEmptyLines: "greedy" });
   return only.errors.length === 0 && JSON.stringify(only.data) === JSON.stringify(data);
 }
 
@@ -216,8 +218,14 @@ function sampleRows(text: string): Sample[] {
   });
   if (lineEnd === "\n" || !samples.some((sample) => hasNoOtherLineEnd(text, lineEnd, sample))) return samples;
   return DELIMITERS.map((delimiter) => {
-    const config = { delimiter, newline: lineEnd, preview: SAMPLE_ROWS, skipEmptyLines: "greedy" } as const;
-    const { data, meta } = Papa.parse<string[]>(text, config);
+    const { data, meta } = Papa.parse<string[]>(text, {
+      delimiter,
+      newline: lineEnd,
+      preview: SAMPLE_ROWS,
+      skipEmptyLines: "greedy",
+      // The fast mode splits the whole file before it looks at `preview`.
+      fastMode: false,
+    });
     return { delimiter, data, end: meta.cursor };
   });
 }

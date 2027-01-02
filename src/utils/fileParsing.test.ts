@@ -76,6 +76,13 @@ describe("parseCSV", () => {
     ).toBe(";");
     const tags = ["Ann", "Bob", "Cid"].map((name) => `${name},1,"size; L\ncolor; red\nfit; slim"`);
     expect(detectDelimiter(file("Report", "Name,Id,Tags", ...tags), ["Name"])).toBe(",");
+    // A script that adds a row can end it with LF.
+    expect(detectDelimiter(`${file("Name;City, State", `Ann;${cities[0]}`)}Bob;Reno, NV\n`)).toBe(";");
+  });
+
+  it("looks at no row after the ones that are counted, with Windows line ends", () => {
+    expect(detectDelimiter(`Name;City\r\n${"Ann;NY\r\n".repeat(26)}${"a,b\r\n".repeat(60)}`)).toBe(";");
+    expect(detectDelimiter(`Name,"Tags (a; b; c)"\r\n${'Ann,"x; y; z"\r\n'.repeat(27)}5" pipe,z\r\n`)).toBe(",");
   });
 
   it("finds the delimiter of a file with CR line ends and another delimiter in most rows", () => {
