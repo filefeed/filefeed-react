@@ -57,19 +57,21 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
  * Gives the user an empty file with the columns of the sheet. An Excel file and
  * not a CSV: Excel splits a CSV by the list separator of the computer, so where
  * that is a semicolon every header of a file with commas ends up in cell A1.
+ * The importer goes by the extension, so it always fits what is in the file.
  */
 export async function downloadTemplate(sheet: SheetConfig, fileName: string): Promise<void> {
   const headers = fileColumns(sheet).map((c) => c.header);
+  const name = fileName.replace(/\.(xlsx|csv)$/i, "");
   let bytes: ArrayBuffer;
   try {
     const { headerRowXlsx } = await import("./writeExcel");
     bytes = headerRowXlsx(headers, sheet.name || sheet.slug);
   } catch {
     // The writer is loaded on the click. When that fails, a CSV is better than a click that does nothing.
-    downloadCsv([headers], `${fileName.replace(/\.xlsx$/i, "")}.csv`);
+    downloadCsv([headers], `${name}.csv`);
     return;
   }
-  saveFile(new Blob([bytes], { type: XLSX_TYPE }), fileName);
+  saveFile(new Blob([bytes], { type: XLSX_TYPE }), `${name}.xlsx`);
 }
 
 function saveFile(blob: Blob, fileName: string): void {

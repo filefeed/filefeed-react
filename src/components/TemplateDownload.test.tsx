@@ -21,9 +21,10 @@ const writer = vi.hoisted(() => ({ fails: false }));
 vi.mock("../utils/writeExcel", async (load) => {
   const { headerRowXlsx } = await load<typeof import("../utils/writeExcel")>();
   return {
-    headerRowXlsx: (...args: Parameters<typeof headerRowXlsx>) => {
+    // Fails in the line that loads the writer, as a chunk that is gone does.
+    get headerRowXlsx() {
       if (writer.fails) throw new Error("The chunk did not load");
-      return headerRowXlsx(...args);
+      return headerRowXlsx;
     },
   };
 });
@@ -50,8 +51,9 @@ afterEach(() => {
   URL.revokeObjectURL = original.revoke;
 });
 
-const workbook = (processing?: ProcessingOptions, saved?: FieldMapping[], events?: FilefeedEvents, fields = FIELDS) => (
+const workbook = (processing?: ProcessingOptions, saved?: FieldMapping[], events?: FilefeedEvents, fields = FIELDS, fileName?: string) => (
   <FilefeedWorkbook
+    texts={fileName === undefined ? undefined : { templateFileName: fileName }}
     config={{
       name: "People",
       sheets: [{ name: "People", slug: "people", fields, ...(saved && { pipelineMappings: { fieldMappings: saved } }) }],
@@ -132,6 +134,17 @@ describe("the template file", () => {
     await screen.findByText("Drop your file here");
     expect((await download()).name).toBe("staff-template.xlsx");
   });
+
+  it.each(["{slug}-vorlage.csv", "{slug}-vorlage", "{slug}-vorlage.XLSX"])(
+    "has the extension of its content when the host app names it %j",
+    async (fileName) => {
+      render(workbook(undefined, undefined, undefined, FIELDS, fileName));
+      expect((await download()).name).toBe("people-vorlage.xlsx");
+      writer.fails = true;
+      downloads.length = 0;
+      expect((await download()).name).toBe("people-vorlage.csv");
+    }
+  );
 
   it("is read back with the labels as headers", async () => {
     render(workbook());
