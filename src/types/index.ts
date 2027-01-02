@@ -55,7 +55,8 @@ export interface SheetConfig {
    * Saved mapping to start from, used when its columns are in the file. The
    * columns that it does not name are matched automatically with the fields that
    * it gives no column. To keep a column out of that, name it with an empty
-   * target: `{ source: "Fax", target: "" }`.
+   * target: `{ source: "Fax", target: "" }`. When the config changes after the
+   * user or the AI changed a match in the open file, this mapping is used alone.
    */
   pipelineMappings?: PipelineMappings;
 }
