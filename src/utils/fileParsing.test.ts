@@ -39,6 +39,46 @@ describe("parseCSV", () => {
     expect(detectDelimiter(text)).toBe(";");
   });
 
+  it.each([
+    ["semicolons", 'Name,"Tags (a; b; c)"\nAnn,"x; y; z"\n', "Tags (a; b; c)", "x; y; z"],
+    ["pipes, the last one before the quote", 'Name,"Yes|No|"\nAnn,x\n', "Yes|No|", "x"],
+    ["pipes at both ends", 'Name,"|Yes|No|"\nAnn,"|x|y|"\n', "|Yes|No|", "|x|y|"],
+    ["tabs", 'Name,"a\tb\tc"\nAnn,"x\ty\tz"\n', "a\tb\tc", "x\ty\tz"],
+    ["escaped quotes", 'Name,"Tags ""a; b; c"""\nAnn,"""x""; y; z"\n', 'Tags "a; b; c"', '"x"; y; z'],
+    ["a line break", 'Name,"a; b; c"\nAnn,"x; y; z\nq; r; s"\n', "a; b; c", "x; y; z\nq; r; s"],
+    ["spaces after the quote", 'Name,"a; b; c" \r\nAnn,"x; y; z"  \r\n', "a; b; c", "x; y; z"],
+  ])("does not split a quoted cell with %s", async (_, text, header, value) => {
+    const r = await csv(text);
+    expect(r.headers).toEqual(["Name", header]);
+    expect(r.rows).toEqual([{ Name: "Ann", [header]: value }]);
+  });
+
+  it.each([
+    [",", "another delimiter", 'Name, "Tags (a; b; c)"\nAnn, "x; y; z"\n'],
+    ["|", "another delimiter next to the quotes", 'Name| "Tags;"\nAnn| ";x;y;"\n'],
+  ])("detects %j when a space stands before a quoted cell with %s", (d, _, text) => {
+    expect(detectDelimiter(text)).toBe(d);
+  });
+
+  describe.each([[";"], ["\t"], ["|"]])("with %j as the delimiter", (d) => {
+    it.each([
+      ["commas", "x, y, z"],
+      ["commas at both ends", ",x,y,"],
+      ["the delimiter itself", `x${d}y`],
+      ["a comma, the delimiter and a line break", `x, y${d}\nz`],
+    ])("reads quoted cells with %s", async (_, value) => {
+      const text = [["Name", `"Tags ${value}"`], ["Ann", `"${value}"`], [`"${value}"`, "Bob"]].map((x) => x.join(d)).join("\n");
+      const r = await csv(text);
+      expect(r.headers).toEqual(["Name", `Tags ${value}`]);
+      expect(r.rows.map((x) => Object.values(x))).toEqual([["Ann", value], [value, "Bob"]]);
+    });
+
+    it("is not misled by a title in quotes or an inch mark", async () => {
+      const r = await csv(`"Report, ${d} 2024"\nName${d}Width 5"\nAnn${d}"1, 2, 3"\n`, undefined, { headerRow: 2 });
+      expect(r.rows).toEqual([{ Name: "Ann", 'Width 5"': "1, 2, 3" }]);
+    });
+  });
+
   it("keeps quoted commas, quotes and line breaks", async () => {
     const r = await csv('a,b\r\n"x, y","say ""hi""\nthere"\r\n');
     expect(r.rows).toEqual([{ a: "x, y", b: 'say "hi"\nthere' }]);

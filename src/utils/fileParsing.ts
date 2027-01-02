@@ -129,15 +129,53 @@ export function gridToImportedData(
   };
 }
 
+const CSV_CHUNK_CHARS = 1024 * 1024;
+
+const DELIMITERS = [",", ";", "\t", "|"];
+
 /**
- * The delimiter that splits the most rows into the same number of columns.
- * Papa Parse's own guess counts a trailing blank line, and so misses the
- * delimiter of small two-column files.
+ * The text with "_" for every possible delimiter inside a quoted cell, so that
+ * only the others are counted. A quote opens a cell only at the start of a row
+ * or after a delimiter, and closes it only at the end of a row or before a
+ * delimiter: the quote in `Width 5"` does neither. Papa Parse does not take a
+ * quote after a space for the start of a cell, but here it must count as one,
+ * or the quote that closes that cell could be taken for the start of the next.
+ * The rows that are counted are at the top, so the rest of a large file stays
+ * as it is.
+ */
+function hideQuotedDelimiters(text: string): string {
+  const isCellEdge = (char?: string) => !char || char === "\n" || char === "\r" || DELIMITERS.includes(char);
+  let hidden = "";
+  let done = 0;
+  let next: number;
+  for (let open = text.indexOf('"'); open >= 0 && open < CSV_CHUNK_CHARS; open = text.indexOf('"', next)) {
+    next = open + 1;
+    let before = open - 1;
+    while (text[before] === " ") before--;
+    if (!isCellEdge(text[before])) continue;
+    let close = text.indexOf('"', next);
+    while (close >= 0 && text[close + 1] === '"') close = text.indexOf('"', close + 2);
+    if (close < 0) break;
+    let after = close + 1;
+    while (text[after] === " ") after++;
+    if (!isCellEdge(text[after])) continue;
+    hidden += text.slice(done, open) + text.slice(open, close).replace(/[,;\t|]/g, "_");
+    done = close;
+    next = close + 1;
+  }
+  return hidden + text.slice(done);
+}
+
+/**
+ * The delimiter that splits the most rows into the same number of columns,
+ * without the ones inside quoted cells. Papa Parse's own guess counts a
+ * trailing blank line, and so misses the delimiter of small two-column files.
  */
 export function detectDelimiter(text: string): string {
+  const counted = hideQuotedDelimiters(text);
   let best = { delimiter: ",", share: 0, width: 1 };
-  for (const delimiter of [",", ";", "\t", "|"]) {
-    const { data } = Papa.parse<string[]>(text, { delimiter, preview: 25, skipEmptyLines: "greedy" });
+  for (const delimiter of DELIMITERS) {
+    const { data } = Papa.parse<string[]>(counted, { delimiter, preview: 25, skipEmptyLines: "greedy" });
     const counts = new Map<number, number>();
     for (const row of data) if (row.length > 1) counts.set(row.length, (counts.get(row.length) ?? 0) + 1);
     for (const [width, count] of counts) {
@@ -147,8 +185,6 @@ export function detectDelimiter(text: string): string {
   }
   return best.delimiter;
 }
-
-const CSV_CHUNK_CHARS = 1024 * 1024;
 
 /**
  * The first quote error that is a fault of the file. When a slice ends after a
