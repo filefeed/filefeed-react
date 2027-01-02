@@ -64,9 +64,20 @@ const TEXT_TYPES: ReadonlySet<FieldType> = new Set<FieldType>(["string", "email"
 const textHeadersOf = (sheet: SheetConfig): Set<string> =>
   new Set(fileColumns(sheet).filter((c) => c.fields.every((f) => TEXT_TYPES.has(f.type))).map((c) => c.header));
 
+/** Counted before the writer starts, because the page stands still while it works. */
+function isTooLargeForExcel(rows: TextRow[]): boolean {
+  let cells = 0;
+  let chars = 0;
+  for (const row of rows) {
+    cells += row.length;
+    for (const text of row) chars += text?.length ?? 0;
+  }
+  return cells > EXCEL.MAX_CELLS_TO_WRITE || chars > EXCEL.MAX_CHARS_TO_WRITE;
+}
+
 /** The Excel file, or undefined when the table has to be a CSV. */
 async function excelFile(rows: TextRow[], sheet: SheetConfig): Promise<Blob | undefined> {
-  if (rows.reduce((count, row) => count + row.length, 0) > EXCEL.MAX_CELLS_TO_WRITE) return undefined;
+  if (isTooLargeForExcel(rows)) return undefined;
   try {
     const { textXlsx } = await import("./writeExcel");
     const bytes = textXlsx(rows, sheet.name || sheet.slug, textHeadersOf(sheet));

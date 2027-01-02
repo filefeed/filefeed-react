@@ -5,6 +5,17 @@ import { EXCEL } from "../constants";
 import { parseCSV } from "./fileParsing";
 import type { FieldConfig, SheetConfig } from "../types";
 
+const writer = vi.hoisted(() => ({ calls: 0 }));
+vi.mock("./writeExcel", async (load) => {
+  const { textXlsx } = await load<typeof import("./writeExcel")>();
+  return {
+    textXlsx: (...args: Parameters<typeof textXlsx>) => {
+      writer.calls++;
+      return textXlsx(...args);
+    },
+  };
+});
+
 const field = (key: string, label: string): FieldConfig => ({ key, label, type: "string" });
 /** `saved` is a list of [source, target]. */
 const sheet = (fields: FieldConfig[], saved?: [string, string][]): SheetConfig => ({
@@ -91,6 +102,7 @@ describe("downloadTable", () => {
   let saved: { name: string; blob: Blob }[] = [];
   beforeEach(() => {
     saved = [];
+    writer.calls = 0;
     let latest: Blob;
     // jsdom has neither of the two.
     URL.createObjectURL = (blob: Blob) => {
@@ -120,6 +132,20 @@ describe("downloadTable", () => {
     expect(await nameOf()).toBe("people-errors.xlsx");
     saved = [];
     expect(await nameOf([...TABLE, [], ["Bob", "No"]])).toBe("people-errors.csv");
+  });
+
+  it("counts the characters of every cell for the limit of an Excel file", async () => {
+    // "Name", "Errors", "Ann", "No" and "No" are 17 characters.
+    Object.assign(EXCEL, { MAX_CHARS_TO_WRITE: 17 });
+    expect(await nameOf()).toBe("people-errors.xlsx");
+    saved = [];
+    expect(await nameOf([...TABLE, [null, "!"]])).toBe("people-errors.csv");
+  });
+
+  it("does not start the Excel file of a million cells with 60 characters", async () => {
+    const row = Array<string>(20).fill("x".repeat(60));
+    expect(await nameOf(Array<string[]>(50_000).fill(row))).toBe("people-errors.csv");
+    expect(writer.calls).toBe(0);
   });
 
   it("gives a CSV when the Excel file is too large to be read back", async () => {
