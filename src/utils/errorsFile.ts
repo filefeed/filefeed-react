@@ -12,7 +12,7 @@ import type { Language } from "../texts";
  * one answer, so that the messages never end up in a field.
  */
 export function errorsHeader({ fields, pipelineMappings }: SheetConfig, { say }: Language = ENGLISH): string {
-  const sources = (pipelineMappings?.fieldMappings ?? []).map((m) => m.source ?? "");
+  const sources = (pipelineMappings?.fieldMappings ?? []).filter((m) => m.target).map((m) => m.source ?? "");
   const taken = new Set([...fields.flatMap(namesOf), ...sources].map(nameIdentity));
   // Headers are read without the spaces around them, and one with nothing in it gets another name.
   const name = say("errorsFileHeader").trim() || ENGLISH.say("errorsFileHeader");

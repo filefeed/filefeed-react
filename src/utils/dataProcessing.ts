@@ -637,13 +637,14 @@ export const nameIdentity = (name: string): string => normalizeName(name) || nam
 
 interface HeaderCandidates {
   header: string;
-  candidates: { key: string; confidence: number }[];
+  candidates: { key: string; confidence: number; own: boolean }[];
   best: number;
 }
 
-function createHeaderMatcher(fields: FieldConfig[], threshold: number) {
+function createHeaderMatcher(fields: FieldConfig[], threshold: number, ownHeaders?: Map<string, string>) {
   const targets = fields.map((f) => {
-    return { key: f.key, names: namesOf(f).map((n) => ({ raw: n.toLowerCase(), norm: normalizeName(n) })) };
+    const names = namesOf(f).map((n) => ({ raw: n.toLowerCase(), norm: normalizeName(n) }));
+    return { key: f.key, own: ownHeaders?.get(f.key), names };
   });
   return (header: string): HeaderCandidates => {
     const raw = header.trim().toLowerCase();
@@ -651,7 +652,8 @@ function createHeaderMatcher(fields: FieldConfig[], threshold: number) {
     if (!raw) return { header, candidates: [], best: 0 };
     const candidates = targets
       .map((t) => {
-        let confidence = 0;
+        const own = t.own === header;
+        let confidence = own ? 1 : 0;
         for (const n of t.names) {
           // First name, first_name and FirstName are the same name.
           const c = norm && norm === n.norm
@@ -659,10 +661,10 @@ function createHeaderMatcher(fields: FieldConfig[], threshold: number) {
             : Math.max(calculateSimilarity(raw, n.raw), norm ? calculateSimilarity(norm, n.norm) : 0);
           if (c > confidence) confidence = c;
         }
-        return { key: t.key, confidence };
+        return { key: t.key, confidence, own };
       })
       .filter((c) => c.confidence > threshold || c.confidence === 1)
-      .sort((x, y) => y.confidence - x.confidence);
+      .sort((x, y) => y.confidence - x.confidence || Number(y.own) - Number(x.own));
     return { header, candidates, best: candidates[0]?.confidence ?? 0 };
   };
 }
@@ -689,16 +691,26 @@ export const generateAutoMapping = (
 const AUTO_MAP_YIELD_THRESHOLD = 80 * 80;
 
 /** Same result as generateAutoMapping, but lets the browser breathe on very wide files. */
-export const generateAutoMappingAsync = async (
+export const generateAutoMappingAsync = (
   importedHeaders: string[],
   fields: FieldConfig[],
   confidenceThreshold: number = 0.7
+): Promise<Record<string, string | null>> => matchHeaders(importedHeaders, fields, confidenceThreshold);
+
+/**
+ * The automatic match of the importer. `ownHeaders` has the header that each
+ * field gets in a file that the importer writes, by field key: such a column
+ * goes back to that field, also when another field has the same name.
+ */
+export const matchHeaders = async (
+  importedHeaders: string[],
+  fields: FieldConfig[],
+  confidenceThreshold: number = 0.7,
+  ownHeaders?: Map<string, string>
 ): Promise<Record<string, string | null>> => {
   const names = fields.reduce((n, f) => n + 1 + (f.alternativeNames?.length ?? 0), 0);
-  if (importedHeaders.length * names < AUTO_MAP_YIELD_THRESHOLD) {
-    return generateAutoMapping(importedHeaders, fields, confidenceThreshold);
-  }
-  const match = createHeaderMatcher(fields, confidenceThreshold);
+  const match = createHeaderMatcher(fields, confidenceThreshold, ownHeaders);
+  if (importedHeaders.length * names < AUTO_MAP_YIELD_THRESHOLD) return assignTargets(importedHeaders.map(match));
   const items: HeaderCandidates[] = [];
   for (let i = 0; i < importedHeaders.length; i++) {
     items.push(match(importedHeaders[i]));

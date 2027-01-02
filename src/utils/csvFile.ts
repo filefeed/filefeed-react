@@ -10,19 +10,22 @@ export interface FileColumn {
 /**
  * The columns of a file that the importer can read back: one for each field,
  * in config order, with a header cell that no other column has. The header is
- * the label of the field, or the source of its saved mapping, since a saved
- * mapping that fits a file turns the automatic match off.
+ * the label of the field, or the source of its saved mapping, since the saved
+ * mapping comes before the automatic match. A source that the saved mapping
+ * gives to another field, or to none, is never the header of a field.
  */
 export function fileColumns({ fields, pipelineMappings }: SheetConfig): FileColumn[] {
   const keys = new Set(fields.map((f) => f.key));
   const sources = new Map<string, string>();
+  const taken = new Set<string>();
   for (const { source, target } of pipelineMappings?.fieldMappings ?? []) {
     // Headers are read without the spaces around them, so a source that has some fits no file.
     if (!source || source !== source.trim()) continue;
-    if (keys.has(target) && !sources.has(target)) sources.set(target, source);
+    if (target && !keys.has(target)) continue;
+    taken.add(source);
+    if (target && !sources.has(target)) sources.set(target, source);
   }
 
-  const taken = new Set(sources.values());
   const columns = new Map<string, FileColumn>();
   for (const field of fields) {
     let header = sources.get(field.key);

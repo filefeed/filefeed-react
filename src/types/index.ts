@@ -51,7 +51,11 @@ export interface SheetConfig {
   fields: FieldConfig[];
   /** How similar a header must be to a field to be matched, 0 to 1. Default 0.7. */
   mappingConfidenceThreshold?: number;
-  /** Saved mapping to start from. Used instead of automatic matching when its columns are in the file. */
+  /**
+   * Saved mapping to start from, used when its columns are in the file. The
+   * columns and fields that it does not name are matched automatically. To keep
+   * a column out of that, name it with an empty target: `{ source: "Fax", target: "" }`.
+   */
   pipelineMappings?: PipelineMappings;
 }
 

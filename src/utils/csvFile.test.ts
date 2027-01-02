@@ -59,6 +59,9 @@ describe("fileColumns", () => {
     const fields = [field("a", "A"), field("b", "B")];
     // The first one for a field counts, and a field that no longer exists does not.
     expect(headers(fields, [["One", "a"], ["Two", "a"], ["B", "gone"]])).toEqual(["One", "B"]);
+    // A source that is said to be something else is no header for the field with that label.
+    expect(headers(fields, [["One", "a"], ["B", "a"]])).toEqual(["One", "b"]);
+    expect(headers(fields, [["B", ""]])).toEqual(["A", "b"]);
     // No header is ever read as one of these.
     expect(headers(fields, [["", "a"], [" Two ", "b"]])).toEqual(["A", "B"]);
   });

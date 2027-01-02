@@ -12,7 +12,7 @@ import type {
   SheetConfig,
 } from "../types";
 import {
-  generateAutoMappingAsync,
+  matchHeaders,
   processRowBatch,
   applyUniquenessChecks,
   mappingStateToFieldMappings,
@@ -30,6 +30,7 @@ import type { ProcessingContext } from "../utils/dataProcessing";
 import type { DateOrder } from "../utils/coerce";
 import { cellText, createRowReplacer } from "../utils/findReplace";
 import type { FindReplaceRequest, RowReplacer } from "../utils/findReplace";
+import { fileColumns } from "../utils/csvFile";
 import { errorsHeader } from "../utils/errorsFile";
 import { PROCESSING } from "../constants";
 import { ENGLISH } from "../texts";
@@ -174,6 +175,28 @@ function buildFieldMappings(
   });
 }
 
+/** What the saved mapping says about a file with these headers, and the headers and fields it says nothing about. */
+function readSavedMapping({ fields, pipelineMappings }: SheetConfig, headers: string[]) {
+  const inFile = new Set(headers);
+  const keys = new Set(fields.map((f) => f.key));
+  const targets = new Set<string>();
+  const named = new Set<string>();
+  const saved: FieldMapping[] = [];
+  for (const m of pipelineMappings?.fieldMappings ?? []) {
+    if (!inFile.has(m.source)) continue;
+    // An empty target keeps a column out. A field that is gone from the config says nothing.
+    if (!m.target || keys.has(m.target)) named.add(m.source);
+    if (!m.target || targets.has(m.target)) continue;
+    targets.add(m.target);
+    saved.push(m);
+  }
+  return {
+    saved,
+    headers: headers.filter((h) => !named.has(h)),
+    fields: fields.filter((f) => !targets.has(f.key)),
+  };
+}
+
 function warnAboutConfig(config: CreateWorkbookConfig): void {
   if (typeof process !== "undefined" && process.env?.NODE_ENV === "production") return;
   const warn = (msg: string) => console.warn(`[Filefeed] ${msg}`);
@@ -281,57 +304,41 @@ export const createWorkbookStore = (): StoreApi<WorkbookStore> => {
         return;
       }
 
-      const pm = sheetConfig.pipelineMappings;
-
-      if (pm) {
-        const filtered = (pm.fieldMappings || []).filter(
-          (m) => data.headers.includes(m.source)
-        );
-        const seenTargets = new Set<string>();
-        const deduped = filtered.filter((m) => {
-          if (!m.target) return false;
-          if (seenTargets.has(m.target)) return false;
-          seenTargets.add(m.target);
-          return true;
-        });
-        // A saved mapping that matches nothing in this file is of no use.
-        if (deduped.length > 0) {
-          set({
-            importedData: data,
-            mappingState: fieldMappingsToMappingState(deduped),
-            pipelineMappings: { ...pm, fieldMappings: deduped },
-            valueMappings: {},
-            processedData: [],
-            validationErrors: [],
-            isLoading: false,
-          });
-          return;
-        }
-      }
+      // Error messages are never data, however near the header is to a field.
+      const errors = errorsHeader(sheetConfig, state.language);
+      const hasErrors = data.headers.includes(errors);
+      const { saved, headers, fields } = readSavedMapping(
+        sheetConfig,
+        hasErrors ? data.headers.filter((h) => h !== errors) : data.headers
+      );
+      // A saved mapping that matches nothing in this file is of no use.
+      const fits = saved.length > 0;
+      const isComplete = fits && (headers.length === 0 || fields.length === 0);
 
       set({
         importedData: data,
-        mappingState: {},
-        pipelineMappings: undefined,
+        mappingState: fieldMappingsToMappingState(saved),
+        pipelineMappings: fits ? { ...sheetConfig.pipelineMappings, fieldMappings: saved } : undefined,
         valueMappings: {},
         processedData: [],
         validationErrors: [],
-        isLoading: true,
+        isLoading: !isComplete,
       });
+      if (isComplete) return;
 
-      // Error messages are never data, however near the header is to a field.
-      const errors = errorsHeader(sheetConfig, state.language);
-      const headers = data.headers.filter((h) => h !== errors);
-      generateAutoMappingAsync(
-        headers,
-        sheetConfig.fields,
-        sheetConfig.mappingConfidenceThreshold
-      ).then((matched) => {
+      const ownHeaders = new Map(fileColumns(sheetConfig).flatMap((c) => c.fields.map((f) => [f.key, c.header])));
+      matchHeaders(headers, fields, sheetConfig.mappingConfidenceThreshold, ownHeaders).then((matched) => {
         if (get().importedData !== data) return;
-        const autoMapping = headers.length < data.headers.length ? { ...matched, [errors]: null } : matched;
+        const added = buildFieldMappings(matched, fields);
+        const addedSources = new Set(added.map((m) => m.source));
+        // Left out: a column that was saved for a field that is gone, and now has another one.
+        const kept = saved.filter((m) => !addedSources.has(m.source));
         set({
-          mappingState: autoMapping,
-          pipelineMappings: { fieldMappings: buildFieldMappings(autoMapping, sheetConfig.fields) },
+          mappingState: { ...matched, ...(hasErrors && { [errors]: null }), ...fieldMappingsToMappingState(kept) },
+          pipelineMappings: {
+            ...(fits && sheetConfig.pipelineMappings),
+            fieldMappings: [...kept, ...added],
+          },
           processedData: [],
           validationErrors: [],
           isLoading: false,
